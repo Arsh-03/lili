@@ -1,4 +1,4 @@
-name: Build JarvisCore APK (arm64-v8a)
+name: Build Lili APK (arm64-v8a)
 
 on:
   push:
@@ -61,7 +61,7 @@ jobs:
       - name: Upload app-debug.apk artifact
         uses: actions/upload-artifact@v4
         with:
-          name: JarvisCore-arm64-debug-apk
+          name: Lili-arm64-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
 
@@ -70,7 +70,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
-          name: JarvisCore Debug Build #${{ github.run_number }}
+          name: Lili Debug Build #${{ github.run_number }}
           body: |
             Automated air-gapped `arm64-v8a` debug build from commit `${{ github.sha }}`.
             - Unit tests passed (`testDebugUnitTest`)

@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "JarvisCore"
+rootProject.name = "Lili"
 include(":app")

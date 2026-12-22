@@ -120,7 +120,7 @@ private fun DiagnosticsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "JarvisCore (Air-Gapped)",
+            text = "Lili (Air-Gapped)",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )

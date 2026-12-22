@@ -253,10 +253,10 @@ class VoiceForegroundService : Service() {
             val manager = getSystemService(NotificationManager::class.java)
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "JarvisCore Local Voice",
+                "Lili Local Voice",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Persistent status notification while JarvisCore listens locally."
+                description = "Persistent status notification while Lili listens locally."
             }
             manager.createNotificationChannel(channel)
         }
@@ -276,7 +276,7 @@ class VoiceForegroundService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("JarvisCore (Air-Gapped)")
+            .setContentTitle("Lili (Air-Gapped)")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)

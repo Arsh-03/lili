@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">JarvisCore</string>
-    <string name="accessibility_service_label">JarvisCore Local Agent</string>
-    <string name="accessibility_service_description">On-device, air-gapped screen reader and gesture executor for JarvisCore. Never accesses banking, UPI, or password manager apps.</string>
+    <string name="app_name">Lili</string>
+    <string name="accessibility_service_label">Lili Local Agent</string>
+    <string name="accessibility_service_description">On-device, air-gapped screen reader and gesture executor for Lili. Never accesses banking, UPI, or password manager apps.</string>
 </resources>
