@@ -9,6 +9,8 @@ on:
 jobs:
   build-debug-apk:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
 
     steps:
       - name: Checkout repository
@@ -62,3 +64,18 @@ jobs:
           name: JarvisCore-arm64-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           retention-days: 14
+
+      - name: Publish GitHub Release with APK
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: JarvisCore Debug Build #${{ github.run_number }}
+          body: |
+            Automated air-gapped `arm64-v8a` debug build from commit `${{ github.sha }}`.
+            - Unit tests passed (`testDebugUnitTest`)
+            - Zero network permissions verified via `aapt dump permissions`
+            - Download `app-debug.apk` directly below.
+          files: app/build/outputs/apk/debug/app-debug.apk
+          make_latest: "true"
+          prerelease: true
