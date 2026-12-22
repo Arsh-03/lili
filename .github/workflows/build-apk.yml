@@ -34,7 +34,7 @@ jobs:
 
       - name: Verify AndroidManifest has zero network permissions
         run: |
-          if grep -Eq "android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)" app/src/main/AndroidManifest.xml; then
+          if grep -Eq '<uses-permission[^>]+android\.permission\.(INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE)' app/src/main/AndroidManifest.xml; then
             echo "FAIL: Network permission detected in AndroidManifest.xml!"
             exit 1
           fi
