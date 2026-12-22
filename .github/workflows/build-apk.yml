@@ -40,6 +40,13 @@ jobs:
           fi
           echo "PASS: AndroidManifest.xml has zero network permissions."
 
+      - name: Fetch sherpa-onnx Android AAR (offline Kokoro TTS)
+        run: |
+          mkdir -p app/libs
+          curl -fSL -o app/libs/sherpa-onnx-2.0.4.aar \
+            "https://github.com/k2-fsa/sherpa-onnx/releases/download/v2.0.4/sherpa-onnx-2.0.4.aar"
+          ls -lh app/libs/sherpa-onnx-2.0.4.aar
+
       - name: Run JVM unit tests
         run: gradle :app:testDebugUnitTest --stacktrace
 

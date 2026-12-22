@@ -15,12 +15,14 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -51,17 +53,19 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme {
-                Surface(modifier = Modifier.fillMaxSize()) {
-                    DiagnosticsScreen(
-                        memoryMonitor = memoryMonitor,
-                        ttsAvailabilityProvider = { ttsEngine.checkAvailability().name },
-                        onRequestPermissions = { requestRequiredPermissions() },
-                        onStartVoice = { startVoiceService() },
-                        onStopVoice = { stopVoiceService() },
-                        onOpenAccessibilitySettings = {
-                            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-                        }
-                    )
+                Scaffold(modifier = Modifier.fillMaxSize().systemBarsPadding()) { innerPadding ->
+                    Surface(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
+                        DiagnosticsScreen(
+                            memoryMonitor = memoryMonitor,
+                            ttsAvailabilityProvider = { ttsEngine.checkAvailability().name },
+                            onRequestPermissions = { requestRequiredPermissions() },
+                            onStartVoice = { startVoiceService() },
+                            onStopVoice = { stopVoiceService() },
+                            onOpenAccessibilitySettings = {
+                                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                            }
+                        )
+                    }
                 }
             }
         }

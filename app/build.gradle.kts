@@ -17,7 +17,7 @@ android {
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
 
-        // Primary ABI only: keeps APK tiny and avoids unused native libs.
+        // Keep APK lean (arm64-v8a only) even when AARs ship extra ABIs.
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
