@@ -33,6 +33,7 @@ class VadChunker(
 
     private var buffer = ShortArray(maxClipSamples)
     private var bufferLength = 0
+    private var speechSamples = 0
     private var isSpeaking = false
     private var trailingSilenceSamples = 0
 
@@ -56,6 +57,7 @@ class VadChunker(
             isSpeaking = true
             trailingSilenceSamples = 0
             bufferLength = 0
+            speechSamples = 0
         }
 
         val remaining = maxClipSamples - bufferLength
@@ -65,6 +67,7 @@ class VadChunker(
 
         if (frameIsSpeech) {
             trailingSilenceSamples = 0
+            speechSamples += toCopy
         } else {
             trailingSilenceSamples += safeCount
         }
@@ -93,6 +96,7 @@ class VadChunker(
 
     fun reset() {
         bufferLength = 0
+        speechSamples = 0
         isSpeaking = false
         trailingSilenceSamples = 0
         lastRms = 0.0
@@ -100,9 +104,10 @@ class VadChunker(
 
     private fun flushChunk(ignoreMinLength: Boolean): ShortArray? {
         val len = bufferLength
-        val valid = ignoreMinLength || len >= minSpeechSamples
+        val valid = ignoreMinLength || speechSamples >= minSpeechSamples
         val chunk = if (valid && len > 0) buffer.copyOf(len) else null
         bufferLength = 0
+        speechSamples = 0
         isSpeaking = false
         trailingSilenceSamples = 0
         return chunk
