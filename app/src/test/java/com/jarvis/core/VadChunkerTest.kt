@@ -1,0 +1,65 @@
+package com.jarvis.core
+
+import com.jarvis.core.audio.VadChunker
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class VadChunkerTest {
+    private fun frameOf(amplitude: Short, size: Int = 1_600): ShortArray =
+        ShortArray(size) { amplitude }
+
+    @Test
+    fun silenceNeverEmitsChunk() {
+        val vad = VadChunker()
+        repeat(20) {
+            assertNull(vad.processFrame(frameOf(0)))
+        }
+    }
+
+    @Test
+    fun speechFollowedByPauseEmitsChunk() {
+        val vad = VadChunker(silenceHangoverMs = 500, minSpeechMs = 200)
+        // 400 ms speech
+        repeat(4) { assertNull(vad.processFrame(frameOf(1200))) }
+        // 400 ms silence (still under 500 ms hangover)
+        repeat(4) { assertNull(vad.processFrame(frameOf(0))) }
+        // 500 ms silence triggers flush
+        val chunk = vad.processFrame(frameOf(0))
+        assertNotNull(chunk)
+        assertTrue(chunk!!.size <= VadChunker.HARD_MAX_SAMPLES)
+    }
+
+    @Test
+    fun continuousSpeechEnforcesUnder30SecondCeiling() {
+        val vad = VadChunker(maxClipMs = 29_500)
+        var emitted: ShortArray? = null
+        // Feed 32 seconds of continuous speech (320 * 100ms frames).
+        for (i in 0 until 320) {
+            val out = vad.processFrame(frameOf(1500))
+            if (out != null) {
+                emitted = out
+                break
+            }
+        }
+        assertNotNull(emitted)
+        assertTrue(
+            "Chunk must stay strictly under 30s (480,000 samples), got ${emitted!!.size}",
+            emitted!!.size < VadChunker.HARD_MAX_SAMPLES
+        )
+    }
+
+    @Test
+    fun shortNoiseBurstIsDropped() {
+        val vad = VadChunker(silenceHangoverMs = 300, minSpeechMs = 300)
+        // Only 100 ms loud click (under minSpeechMs)
+        assertNull(vad.processFrame(frameOf(2000)))
+        var emitted: ShortArray? = null
+        repeat(5) {
+            val out = vad.processFrame(frameOf(0))
+            if (out != null) emitted = out
+        }
+        assertNull(emitted)
+    }
+}

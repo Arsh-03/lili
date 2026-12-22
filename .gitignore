@@ -1,0 +1,14 @@
+# Keep local machine & large binary artifacts out of Git.
+.gradle/
+.idea/
+build/
+app/build/
+local.properties
+*.iml
+.cxx/
+.offline_bundle/
+*.cact
+*.onnx
+*.gguf
+*.bin
+app/src/main/cpp/third_party/cactus/lib/
