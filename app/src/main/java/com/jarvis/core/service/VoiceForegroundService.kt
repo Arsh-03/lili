@@ -16,6 +16,7 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jarvis.core.MainActivity
+import com.jarvis.core.agent.DialectNormalizer
 import com.jarvis.core.audio.VadChunker
 import com.jarvis.core.audio.WakeWordDetector
 import com.jarvis.core.native.NativeBridge
@@ -36,6 +37,7 @@ data class VoiceServiceState(
     val status: String = "STOPPED",
     val lastRms: Double = 0.0,
     val lastTranscript: String = "",
+    val lastNormalizedTranscript: String = "",
     val lastError: String? = null
 )
 
@@ -59,6 +61,10 @@ class VoiceForegroundService : Service() {
         /** Wired by Phase 4 ConfidenceRouter to handle real transcribed text. */
         @Volatile
         var onTranscript: ((String) -> Unit)? = null
+
+        /** Optional local Belgaum Hindi / code-mix normalizer (zero-RAM rewrite before routing). */
+        @Volatile
+        var dialectNormalizer: DialectNormalizer = DialectNormalizer()
 
         /** Optional future openWakeWord detector hook (null = direct VAD mode). */
         @Volatile
@@ -232,12 +238,14 @@ class VoiceForegroundService : Service() {
 
         val text = json.optString("text", "").trim()
         if (text.isNotEmpty()) {
+            val normalized = dialectNormalizer.normalize(text).normalized
             _state.value = _state.value.copy(
                 status = "LISTENING",
                 lastTranscript = text,
+                lastNormalizedTranscript = normalized,
                 lastError = null
             )
-            onTranscript?.invoke(text)
+            onTranscript?.invoke(normalized)
         }
     }
 

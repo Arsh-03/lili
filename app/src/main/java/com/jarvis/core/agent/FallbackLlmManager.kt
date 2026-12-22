@@ -26,6 +26,10 @@ data class FallbackConfig(
         // Default: Qwen 3.5-2B int4 for best headroom on 8 GB physical RAM.
         // Swap path to /sdcard/JarvisModels/fallback/gemma4-e2b-int4.cact without rebuilding.
         const val DEFAULT_MODEL_PATH = "/sdcard/JarvisModels/fallback/qwen3.5-2b-int4.cact"
+
+        // Compact multilingual system hint kept short for the 2,048-token cap.
+        const val DIALECT_SYSTEM_PROMPT =
+            "The user speaks informal Belgaum Hindi (Dakhni/Hindi mixed with Marathi, Kannada, and English). Interpret intent and map to the closest tool call."
     }
 }
 
@@ -83,7 +87,8 @@ class FallbackLlmManager(
     private val runtime: FallbackRuntime = NativeFallbackRuntime(),
     private val config: FallbackConfig = FallbackConfig(),
     private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO),
-    private val onGcHint: () -> Unit = { System.gc() }
+    private val onGcHint: () -> Unit = { System.gc() },
+    private val dialectNormalizer: DialectNormalizer? = null
 ) {
     private val mutex = Mutex()
     private var idleJob: Job? = null
@@ -127,12 +132,29 @@ class FallbackLlmManager(
             )
         }
 
-        // Step 3: Run generation.
-        val result = runtime.generate(prompt, maxTokens.coerceAtMost(512))
+        // Step 3: Run generation with compact dialect-aware instruction.
+        val preparedPrompt = buildDialectAwarePrompt(prompt)
+        val result = runtime.generate(preparedPrompt, maxTokens.coerceAtMost(512))
 
         // Step 4: Arm 60s idle auto-unload timer.
         scheduleIdleUnloadLocked()
         return@withLock result
+    }
+
+    /**
+     * Prepends the compact Belgaum Hindi / code-mixed intent instruction while staying tiny.
+     */
+    fun buildDialectAwarePrompt(userPrompt: String): String {
+        val trimmed = userPrompt.trim()
+        return "${FallbackConfig.DIALECT_SYSTEM_PROMPT}\nUser: $trimmed"
+    }
+
+    /**
+     * Offline learning loop: cache a newly resolved slang phrase -> canonical English command
+     * so future invocations resolve on the resident Needle 3 tier without loading the fallback LLM.
+     */
+    fun recordResolvedAlias(spokenPhrase: String, canonicalCommand: String) {
+        dialectNormalizer?.learnAlias(spokenPhrase, canonicalCommand)
     }
 
     suspend fun unloadNow() = mutex.withLock {

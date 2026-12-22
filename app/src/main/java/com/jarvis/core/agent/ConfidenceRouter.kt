@@ -74,17 +74,17 @@ class ConfidenceRouter(
 
     /**
      * Resolves a pending medium-confidence confirmation from a spoken "yes" / "no" transcript.
-     * Returns the confirmed [ToolCall] on yes, or null on no/no pending call.
+     * Supports English as well as informal Belgaum Hindi / Marathi / Kannada replies.
+     * Returns the confirmed [ToolCall] on affirmative, or null on negative / no pending call.
      */
     fun handleConfirmationTranscript(transcript: String): ToolCall? {
         val pending = pendingConfirmation ?: return null
-        val normalized = transcript.trim().lowercase()
         return when {
-            normalized.startsWith("yes") || normalized == "yeah" || normalized == "confirm" -> {
+            DialectNormalizer.isAffirmative(transcript) -> {
                 pendingConfirmation = null
                 pending
             }
-            normalized.startsWith("no") || normalized == "cancel" || normalized == "stop" -> {
+            DialectNormalizer.isNegative(transcript) -> {
                 pendingConfirmation = null
                 null
             }
