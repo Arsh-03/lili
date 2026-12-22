@@ -40,6 +40,16 @@ jobs:
           fi
           echo "PASS: AndroidManifest.xml has zero network permissions."
 
+      - name: Fetch Cactus 4.2.2 android-arm64 engine (libcactus.a + cactus.h)
+        run: |
+          mkdir -p app/src/main/cpp/third_party/cactus/include app/src/main/cpp/third_party/cactus/lib/arm64-v8a
+          REV="7a7cdaecce37d83bea9060a1b8be81daba02c00c"
+          curl -fSL -o app/src/main/cpp/third_party/cactus/include/cactus.h \
+            "https://huggingface.co/Cactus-Compute/cactus/resolve/${REV}/releases/4.2.2/android-arm64/cactus.h"
+          curl -fSL -o app/src/main/cpp/third_party/cactus/lib/arm64-v8a/libcactus.a \
+            "https://huggingface.co/Cactus-Compute/cactus/resolve/${REV}/releases/4.2.2/android-arm64/libcactus.a"
+          ls -lh app/src/main/cpp/third_party/cactus/include/cactus.h app/src/main/cpp/third_party/cactus/lib/arm64-v8a/libcactus.a
+
       - name: Fetch sherpa-onnx Android AAR (offline Kokoro TTS)
         run: |
           mkdir -p app/libs

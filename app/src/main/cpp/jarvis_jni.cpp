@@ -4,10 +4,13 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fcntl.h>
 #include <mutex>
 #include <string>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 #if JARVIS_HAS_CACTUS
 #include "cactus.h"
@@ -21,13 +24,12 @@ namespace {
 std::mutex g_mutex;
 
 #if JARVIS_HAS_CACTUS
-cactus_model_t g_whistle = nullptr;
-cactus_model_t g_mirage = nullptr;
-cactus_model_t g_needle = nullptr;
-cactus_model_t g_fallback = nullptr;
+bool g_whistle_loaded = false;
+bool g_mirage_loaded = false;
+bool g_needle_loaded = false;
+bool g_needle_initialized = false;
 #endif
 bool g_fallback_loaded = false;
-int g_fallback_max_ctx = 0;
 
 bool file_exists(const std::string& path) {
     struct stat st {};
@@ -77,6 +79,41 @@ std::string error_json(const char* code, const std::string& message) {
     return std::string("{\"ok\":false,\"error_code\":\"") + code +
            "\",\"message\":\"" + escape_json(message) + "\"}";
 }
+
+#if JARVIS_HAS_CACTUS
+bool load_cact_file_mmap(const std::string& path, std::string& err_out) {
+    int fd = open(path.c_str(), O_RDONLY);
+    if (fd < 0) {
+        err_out = "open() failed for " + path;
+        return false;
+    }
+    struct stat st {};
+    if (fstat(fd, &st) != 0 || st.st_size <= 0) {
+        close(fd);
+        err_out = "empty or unreadable file: " + path;
+        return false;
+    }
+    const size_t size = static_cast<size_t>(st.st_size);
+    void* mapped = mmap(nullptr, size, PROT_READ, MAP_PRIVATE, fd, 0);
+    close(fd);
+    if (mapped == MAP_FAILED) {
+        err_out = "mmap() failed for " + path;
+        return false;
+    }
+
+    const int rc = cactus_load(
+        static_cast<const unsigned char*>(mapped),
+        static_cast<unsigned long long>(size)
+    );
+    munmap(mapped, size);
+    if (rc != 0) {
+        const char* last = cactus_last_error();
+        err_out = last ? std::string(last) : "cactus_load returned non-zero";
+        return false;
+    }
+    return true;
+}
+#endif
 } // namespace
 
 extern "C" {
@@ -87,13 +124,16 @@ Java_com_jarvis_core_native_NativeBridge_getEngineStatus(JNIEnv* env, jobject /*
     setenv("CACTUS_TELEMETRY", "0", 1);
 
     const double rss_mb = read_rss_mb();
-    char buf[320];
+    char buf[384];
 #if JARVIS_HAS_CACTUS
+    const int mask = cactus_models();
     std::snprintf(
         buf,
         sizeof(buf),
-        "{\"cactus_linked\":true,\"telemetry_disabled\":true,\"fallback_loaded\":%s,\"rss_mb\":%.2f,\"status\":\"READY\"}",
+        "{\"cactus_linked\":true,\"telemetry_disabled\":true,\"fallback_loaded\":%s,"
+        "\"models_mask\":%d,\"rss_mb\":%.2f,\"status\":\"READY\"}",
         g_fallback_loaded ? "true" : "false",
+        mask,
         rss_mb
     );
 #else
@@ -122,59 +162,77 @@ Java_com_jarvis_core_native_NativeBridge_initModels(
     setenv("CACTUS_TELEMETRY", "0", 1);
 
     const std::string dir = jstring_to_std(env, models_dir_j);
-    const bool has_whistle = file_exists(dir + "/whistle.cact");
-    const bool has_mirage  = file_exists(dir + "/mirage.cact");
-    const bool has_needle  = file_exists(dir + "/needle3.cact");
-    const double rss_mb = read_rss_mb();
+    const std::string whistle_path = dir + "/whistle.cact";
+    const std::string mirage_path  = dir + "/mirage.cact";
+    const std::string needle_path  = dir + "/needle3.cact";
 
-    char buf[512];
+    const bool has_whistle = file_exists(whistle_path);
+    const bool has_mirage  = file_exists(mirage_path);
+    const bool has_needle  = file_exists(needle_path);
+
 #if JARVIS_HAS_CACTUS
-    bool whistle_ok = false;
-    bool mirage_ok = false;
-    bool needle_ok = false;
+    cactus_set_threads(4);
+    std::string last_err;
 
-    if (has_whistle && !g_whistle) {
-        g_whistle = cactus_init((dir + "/whistle.cact").c_str(), nullptr, false);
-        whistle_ok = (g_whistle != nullptr);
-    } else {
-        whistle_ok = (g_whistle != nullptr);
+    if (has_whistle && !g_whistle_loaded) {
+        g_whistle_loaded = load_cact_file_mmap(whistle_path, last_err);
+        if (!g_whistle_loaded) LOGW("whistle load failed: %s", last_err.c_str());
+    }
+    if (has_mirage && !g_mirage_loaded) {
+        g_mirage_loaded = load_cact_file_mmap(mirage_path, last_err);
+        if (!g_mirage_loaded) LOGW("mirage load failed: %s", last_err.c_str());
+    }
+    if (has_needle && !g_needle_loaded) {
+        g_needle_loaded = load_cact_file_mmap(needle_path, last_err);
+        if (!g_needle_loaded) LOGW("needle3 load failed: %s", last_err.c_str());
     }
 
-    if (has_mirage && !g_mirage) {
-        g_mirage = cactus_init((dir + "/mirage.cact").c_str(), nullptr, false);
-        mirage_ok = (g_mirage != nullptr);
-    } else {
-        mirage_ok = (g_mirage != nullptr);
-    }
-
-    if (has_needle && !g_needle) {
-        g_needle = cactus_init((dir + "/needle3.cact").c_str(), nullptr, false);
-        needle_ok = (g_needle != nullptr);
-    } else {
-        needle_ok = (g_needle != nullptr);
-    }
-
-    const bool all_ok = whistle_ok && mirage_ok && needle_ok;
+    const int mask = cactus_models();
+    const bool whistle_ready = g_whistle_loaded || ((mask & CACTUS_SPEECH) != 0);
+    const bool mirage_ready  = g_mirage_loaded  || ((mask & CACTUS_VISION) != 0);
+    const bool needle_ready  = g_needle_loaded  || ((mask & CACTUS_TEXT) != 0);
+    const bool all_ok = whistle_ready && mirage_ready && needle_ready;
     const double after_rss_mb = read_rss_mb();
-    LOGI("initModels done: whistle=%d mirage=%d needle=%d rss=%.2fMB",
-         whistle_ok, mirage_ok, needle_ok, after_rss_mb);
 
-    std::snprintf(
-        buf,
-        sizeof(buf),
-        "{\"ok\":%s,\"cactus_linked\":true,\"whistle_file\":%s,\"mirage_file\":%s,\"needle_file\":%s,"
-        "\"whistle_loaded\":%s,\"mirage_loaded\":%s,\"needle_loaded\":%s,\"peak_ram_mb\":%.2f}",
-        all_ok ? "true" : "false",
-        has_whistle ? "true" : "false",
-        has_mirage ? "true" : "false",
-        has_needle ? "true" : "false",
-        whistle_ok ? "true" : "false",
-        mirage_ok ? "true" : "false",
-        needle_ok ? "true" : "false",
-        after_rss_mb
-    );
+    LOGI("initModels dir=%s mask=%d whistle=%d mirage=%d needle=%d rss=%.2fMB",
+         dir.c_str(), mask, whistle_ready, mirage_ready, needle_ready, after_rss_mb);
+
+    char buf[640];
+    if (last_err.empty()) {
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "{\"ok\":%s,\"cactus_linked\":true,\"whistle_file\":%s,\"mirage_file\":%s,\"needle_file\":%s,"
+            "\"whistle_loaded\":%s,\"mirage_loaded\":%s,\"needle_loaded\":%s,\"peak_ram_mb\":%.2f}",
+            all_ok ? "true" : "false",
+            has_whistle ? "true" : "false",
+            has_mirage ? "true" : "false",
+            has_needle ? "true" : "false",
+            whistle_ready ? "true" : "false",
+            mirage_ready ? "true" : "false",
+            needle_ready ? "true" : "false",
+            after_rss_mb
+        );
+    } else {
+        std::snprintf(
+            buf,
+            sizeof(buf),
+            "{\"ok\":false,\"error_code\":\"LOAD_FAILED\",\"cactus_linked\":true,"
+            "\"whistle_file\":%s,\"mirage_file\":%s,\"needle_file\":%s,"
+            "\"whistle_loaded\":%s,\"mirage_loaded\":%s,\"needle_loaded\":%s,\"peak_ram_mb\":%.2f}",
+            has_whistle ? "true" : "false",
+            has_mirage ? "true" : "false",
+            has_needle ? "true" : "false",
+            whistle_ready ? "true" : "false",
+            mirage_ready ? "true" : "false",
+            needle_ready ? "true" : "false",
+            after_rss_mb
+        );
+    }
+    return env->NewStringUTF(buf);
 #else
-    LOGW("initModels called while Cactus SDK is not linked. Reporting real file presence only.");
+    const double rss_mb = read_rss_mb();
+    char buf[512];
     std::snprintf(
         buf,
         sizeof(buf),
@@ -186,8 +244,8 @@ Java_com_jarvis_core_native_NativeBridge_initModels(
         has_needle ? "true" : "false",
         rss_mb
     );
-#endif
     return env->NewStringUTF(buf);
+#endif
 }
 
 JNIEXPORT jstring JNICALL
@@ -205,9 +263,9 @@ Java_com_jarvis_core_native_NativeBridge_transcribeAudio(
         error_json("ENGINE_NOT_LINKED", "libcactus.a is not linked in this build.").c_str()
     );
 #else
-    if (!g_whistle) {
+    if ((cactus_models() & CACTUS_SPEECH) == 0) {
         return env->NewStringUTF(
-            error_json("MODEL_NOT_LOADED", "whistle.cact is not loaded.").c_str()
+            error_json("MODEL_NOT_LOADED", "Import whistle.cact to enable speech transcription.").c_str()
         );
     }
     if (sample_rate != 16000) {
@@ -221,23 +279,34 @@ Java_com_jarvis_core_native_NativeBridge_transcribeAudio(
             error_json("INVALID_CLIP_LENGTH", "Clip must be between 1 and 480000 samples (<30s).").c_str()
         );
     }
+
+    // Convert PCM-16 short samples to normalized float [-1.0, 1.0].
+    std::vector<float> pcm_float(static_cast<size_t>(n));
     jshort* pcm = env->GetShortArrayElements(pcm_samples, nullptr);
-    char response[4096];
-    std::memset(response, 0, sizeof(response));
-    cactus_complete(
-        g_whistle,
-        "[{\"role\":\"user\",\"content\":\"Transcribe audio\"}]",
-        response,
-        sizeof(response),
-        "{\"max_tokens\":256}",
-        nullptr,
-        nullptr,
-        nullptr,
-        reinterpret_cast<const float*>(pcm),
-        static_cast<size_t>(n)
-    );
+    constexpr float INV_32768 = 1.0f / 32768.0f;
+    for (jsize i = 0; i < n; ++i) {
+        pcm_float[static_cast<size_t>(i)] = static_cast<float>(pcm[i]) * INV_32768;
+    }
     env->ReleaseShortArrayElements(pcm_samples, pcm, JNI_ABORT);
-    return env->NewStringUTF(response);
+
+    char out[4096];
+    std::memset(out, 0, sizeof(out));
+    const int rc = cactus_transcribe(
+        pcm_float.data(),
+        static_cast<int>(n),
+        "en",
+        nullptr,
+        0,
+        out,
+        static_cast<int>(sizeof(out))
+    );
+    if (rc < 0) {
+        const char* last = cactus_last_error();
+        return env->NewStringUTF(
+            error_json("TRANSCRIBE_FAILED", last ? last : "cactus_transcribe failed.").c_str()
+        );
+    }
+    return env->NewStringUTF(out);
 #endif
 }
 
@@ -260,19 +329,51 @@ Java_com_jarvis_core_native_NativeBridge_analyzeFrame(
         error_json("ENGINE_NOT_LINKED", "libcactus.a is not linked in this build.").c_str()
     );
 #else
-    if (!g_mirage) {
+    if ((cactus_models() & CACTUS_VISION) == 0) {
         return env->NewStringUTF(
-            error_json("MODEL_NOT_LOADED", "mirage.cact is not loaded.").c_str()
+            error_json("MODEL_NOT_LOADED", "Import mirage.cact to enable vision analysis.").c_str()
         );
     }
+    if (!rgba_bytes || width <= 0 || height <= 0) {
+        return env->NewStringUTF(error_json("INVALID_FRAME", "Invalid camera frame dimensions.").c_str());
+    }
+
+    const size_t pixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+    const jsize len = env->GetArrayLength(rgba_bytes);
+    if (static_cast<size_t>(len) < pixels * 4) {
+        return env->NewStringUTF(error_json("INVALID_FRAME_SIZE", "RGBA buffer smaller than width*height*4.").c_str());
+    }
+
+    // Mirage cactus_describe() expects tightly packed RGB bytes.
+    std::vector<unsigned char> rgb(pixels * 3);
+    jbyte* rgba = env->GetByteArrayElements(rgba_bytes, nullptr);
+    for (size_t i = 0; i < pixels; ++i) {
+        rgb[i * 3 + 0] = static_cast<unsigned char>(rgba[i * 4 + 0]);
+        rgb[i * 3 + 1] = static_cast<unsigned char>(rgba[i * 4 + 1]);
+        rgb[i * 3 + 2] = static_cast<unsigned char>(rgba[i * 4 + 2]);
+    }
+    env->ReleaseByteArrayElements(rgba_bytes, rgba, JNI_ABORT);
+
     const std::string query = jstring_to_std(env, query_j);
-    (void)rgba_bytes;
-    (void)width;
-    (void)height;
-    (void)query;
-    return env->NewStringUTF(
-        error_json("VISION_BINDING_PENDING", "Connect exact cactus.h vision buffer API once header is staged.").c_str()
+    char out[4096];
+    std::memset(out, 0, sizeof(out));
+    const int rc = cactus_describe(
+        rgb.data(),
+        static_cast<int>(width),
+        static_cast<int>(height),
+        query.empty() ? nullptr : query.c_str(),
+        "en",
+        nullptr,
+        out,
+        static_cast<int>(sizeof(out))
     );
+    if (rc < 0) {
+        const char* last = cactus_last_error();
+        return env->NewStringUTF(
+            error_json("VISION_FAILED", last ? last : "cactus_describe failed.").c_str()
+        );
+    }
+    return env->NewStringUTF(out);
 #endif
 }
 
@@ -293,34 +394,38 @@ Java_com_jarvis_core_native_NativeBridge_routeCommand(
         error_json("ENGINE_NOT_LINKED", "libcactus.a is not linked in this build.").c_str()
     );
 #else
-    if (!g_needle) {
+    if ((cactus_models() & CACTUS_TEXT) == 0) {
         return env->NewStringUTF(
-            error_json("MODEL_NOT_LOADED", "needle3.cact is not loaded.").c_str()
+            error_json("MODEL_NOT_LOADED", "Import needle3.cact to enable tool routing.").c_str()
         );
     }
     const std::string transcript = jstring_to_std(env, transcript_j);
     const std::string screen_json = jstring_to_std(env, screen_json_j);
     const std::string tools_json = jstring_to_std(env, tools_json_j);
 
-    const std::string messages =
-        "[{\"role\":\"system\",\"content\":\"Screen:" + escape_json(screen_json) +
-        "\"},{\"role\":\"user\",\"content\":\"" + escape_json(transcript) + "\"}]";
+    const std::string system_prompt =
+        "You are Lili, an offline Android agent. Current screen nodes: " + screen_json;
 
-    char response[4096];
-    std::memset(response, 0, sizeof(response));
-    cactus_complete(
-        g_needle,
-        messages.c_str(),
-        response,
-        sizeof(response),
-        "{\"max_tokens\":256}",
-        tools_json.c_str(),
+    cactus_init(system_prompt.c_str(), tools_json.c_str(), nullptr);
+    g_needle_initialized = true;
+
+    char out[4096];
+    std::memset(out, 0, sizeof(out));
+    const int rc = cactus_complete(
+        transcript.c_str(),
         nullptr,
-        nullptr,
-        nullptr,
-        0
+        0,
+        256,
+        out,
+        static_cast<int>(sizeof(out))
     );
-    return env->NewStringUTF(response);
+    if (rc < 0) {
+        const char* last = cactus_last_error();
+        return env->NewStringUTF(
+            error_json("ROUTE_FAILED", last ? last : "cactus_complete failed.").c_str()
+        );
+    }
+    return env->NewStringUTF(out);
 #endif
 }
 
@@ -336,25 +441,20 @@ Java_com_jarvis_core_native_NativeBridge_loadFallbackModel(
 ) {
     std::lock_guard<std::mutex> lock(g_mutex);
     const std::string path = jstring_to_std(env, model_path_j);
+    (void)max_context;
     (void)use_mmap;
     (void)use_mlock;
-    (void)num_threads;
-
     if (!file_exists(path)) {
         LOGW("Fallback model missing on disk: %s", path.c_str());
         return JNI_FALSE;
     }
 #if !JARVIS_HAS_CACTUS
-    LOGW("Cannot load fallback model: libcactus.a not linked.");
     return JNI_FALSE;
 #else
-    if (g_fallback) {
-        g_fallback_loaded = true;
-        return JNI_TRUE;
-    }
-    g_fallback = cactus_init(path.c_str(), nullptr, false);
-    g_fallback_loaded = (g_fallback != nullptr);
-    g_fallback_max_ctx = (max_context > 0 && max_context <= 2048) ? max_context : 2048;
+    cactus_set_threads(num_threads > 0 ? num_threads : 4);
+    std::string err;
+    g_fallback_loaded = load_cact_file_mmap(path, err);
+    if (!g_fallback_loaded) LOGW("Fallback load failed: %s", err.c_str());
     return g_fallback_loaded ? JNI_TRUE : JNI_FALSE;
 #endif
 }
@@ -374,21 +474,22 @@ Java_com_jarvis_core_native_NativeBridge_generateFallback(
         error_json("ENGINE_NOT_LINKED", "libcactus.a is not linked in this build.").c_str()
     );
 #else
-    if (!g_fallback || !g_fallback_loaded) {
+    if ((cactus_models() & CACTUS_TEXT) == 0) {
         return env->NewStringUTF(
-            error_json("FALLBACK_NOT_LOADED", "Fallback int4 model is not currently loaded.").c_str()
+            error_json("FALLBACK_NOT_LOADED", "No text model loaded.").c_str()
         );
     }
     const std::string prompt = jstring_to_std(env, prompt_j);
-    const std::string messages = "[{\"role\":\"user\",\"content\":\"" + escape_json(prompt) + "\"}]";
-    char opts[128];
+    cactus_init("You are Lili, an offline helpful assistant.", nullptr, nullptr);
+    char out[4096];
+    std::memset(out, 0, sizeof(out));
     const int capped = (max_tokens > 0 && max_tokens <= 512) ? max_tokens : 256;
-    std::snprintf(opts, sizeof(opts), "{\"max_tokens\":%d,\"max_context\":%d}", capped, g_fallback_max_ctx);
-
-    char response[4096];
-    std::memset(response, 0, sizeof(response));
-    cactus_complete(g_fallback, messages.c_str(), response, sizeof(response), opts, nullptr, nullptr, nullptr, nullptr, 0);
-    return env->NewStringUTF(response);
+    const int rc = cactus_complete(prompt.c_str(), nullptr, 0, capped, out, static_cast<int>(sizeof(out)));
+    if (rc < 0) {
+        const char* last = cactus_last_error();
+        return env->NewStringUTF(error_json("FALLBACK_FAILED", last ? last : "cactus_complete failed.").c_str());
+    }
+    return env->NewStringUTF(out);
 #endif
 }
 
@@ -396,13 +497,9 @@ JNIEXPORT jboolean JNICALL
 Java_com_jarvis_core_native_NativeBridge_unloadFallbackModel(JNIEnv* /*env*/, jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_mutex);
 #if JARVIS_HAS_CACTUS
-    if (g_fallback) {
-        // Release handle once exact cactus_free/cactus_destroy signature is confirmed in staged cactus.h.
-        g_fallback = nullptr;
-    }
+    cactus_reset();
 #endif
     g_fallback_loaded = false;
-    g_fallback_max_ctx = 0;
     return JNI_TRUE;
 }
 

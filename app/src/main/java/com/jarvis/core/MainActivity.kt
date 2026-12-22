@@ -3,9 +3,12 @@ package com.jarvis.core
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.OpenableColumns
 import android.provider.Settings
+import java.io.File
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -42,9 +45,24 @@ import com.jarvis.core.service.VoiceForegroundService
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
+    private val modelsDir: File by lazy {
+        File(filesDir, "models").apply { mkdirs() }
+    }
+
+    private var onModelImported: ((String) -> Unit)? = null
+
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { /* Live status updates on re-check/start. */ }
+
+    private val importModelLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            val status = copyUriIntoModelsDir(uri)
+            onModelImported?.invoke(status)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -56,8 +74,11 @@ class MainActivity : ComponentActivity() {
                 Scaffold(modifier = Modifier.fillMaxSize().systemBarsPadding()) { innerPadding ->
                     Surface(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
                         DiagnosticsScreen(
+                            modelsDirPath = modelsDir.absolutePath,
                             memoryMonitor = memoryMonitor,
                             ttsAvailabilityProvider = { ttsEngine.checkAvailability().name },
+                            onRegisterImportCallback = { cb -> onModelImported = cb },
+                            onImportModel = { importModelLauncher.launch(arrayOf("*/*")) },
                             onRequestPermissions = { requestRequiredPermissions() },
                             onStartVoice = { startVoiceService() },
                             onStopVoice = { stopVoiceService() },
@@ -68,6 +89,33 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    private fun copyUriIntoModelsDir(uri: Uri): String {
+        val displayName = queryDisplayName(uri) ?: "imported.cact"
+        if (!displayName.endsWith(".cact", ignoreCase = true)) {
+            return "Skipped '$displayName' (pick whistle.cact, mirage.cact, or needle3.cact)"
+        }
+        return try {
+            val dest = File(modelsDir, displayName)
+            contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output -> input.copyTo(output) }
+            } ?: return "Could not open selected file."
+            val sizeMb = String.format(Locale.US, "%.1f", dest.length() / (1024.0 * 1024.0))
+            "Imported $displayName ($sizeMb MB)"
+        } catch (t: Throwable) {
+            "Import failed: ${t.message}"
+        }
+    }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return try {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -101,8 +149,11 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun DiagnosticsScreen(
+    modelsDirPath: String,
     memoryMonitor: com.jarvis.core.memory.MemoryMonitor,
     ttsAvailabilityProvider: () -> String,
+    onRegisterImportCallback: ((String) -> Unit) -> Unit,
+    onImportModel: () -> Unit,
     onRequestPermissions: () -> Unit,
     onStartVoice: () -> Unit,
     onStopVoice: () -> Unit,
@@ -113,8 +164,16 @@ private fun DiagnosticsScreen(
     val a11yState by JarvisAccessibilityService.state.collectAsState()
 
     var engineStatus by remember { mutableStateOf(NativeBridge.readStatus()) }
-    var initResult by remember { mutableStateOf(NativeBridge.initializeModels()) }
+    var initResult by remember { mutableStateOf(NativeBridge.initializeModels(modelsDirPath)) }
     var ttsStatus by remember { mutableStateOf(ttsAvailabilityProvider()) }
+    var importNote by remember { mutableStateOf("") }
+
+    onRegisterImportCallback { note ->
+        importNote = note
+        memoryMonitor.refresh()
+        engineStatus = NativeBridge.readStatus()
+        initResult = NativeBridge.initializeModels(modelsDirPath)
+    }
 
     Column(
         modifier = Modifier
@@ -144,6 +203,12 @@ private fun DiagnosticsScreen(
                 Text("Kokoro TTS: $ttsStatus")
                 if (initResult.errorCode != null) {
                     Text("Engine Error: ${initResult.errorCode}")
+                }
+                if (importNote.isNotEmpty()) {
+                    Text(importNote, style = MaterialTheme.typography.bodySmall)
+                }
+                Button(onClick = onImportModel, modifier = Modifier.fillMaxWidth()) {
+                    Text("Import .cact Model from Downloads")
                 }
             }
         }
@@ -196,7 +261,7 @@ private fun DiagnosticsScreen(
                 onClick = {
                     memoryMonitor.refresh()
                     engineStatus = NativeBridge.readStatus()
-                    initResult = NativeBridge.initializeModels()
+                    initResult = NativeBridge.initializeModels(modelsDirPath)
                     ttsStatus = ttsAvailabilityProvider()
                 },
                 modifier = Modifier.weight(1f)
