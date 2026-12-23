@@ -138,6 +138,21 @@ class FastCommandMatcherTest {
         assertEquals(ToolRegistry.DRAFT_MESSAGE, namedTwoWord!!.name)
         assertEquals("""{"contact":"mars koli","message":""}""", namedTwoWord.argsJson)
 
+        val groupNamed = FastCommandMatcher.match("open a group chat named game")
+        assertNotNull(groupNamed)
+        assertEquals(ToolRegistry.DRAFT_MESSAGE, groupNamed!!.name)
+        assertEquals("""{"contact":"game","message":""}""", groupNamed.argsJson)
+
+        val groupShort = FastCommandMatcher.match("open group chat game")
+        assertNotNull(groupShort)
+        assertEquals(ToolRegistry.DRAFT_MESSAGE, groupShort!!.name)
+        assertEquals("""{"contact":"game","message":""}""", groupShort.argsJson)
+
+        val chatWith = FastCommandMatcher.match("open chat with mumma")
+        assertNotNull(chatWith)
+        assertEquals(ToolRegistry.DRAFT_MESSAGE, chatWith!!.name)
+        assertEquals("""{"contact":"mumma","message":""}""", chatWith.argsJson)
+
         val homeTab = FastCommandMatcher.match("click on home page")
         assertNotNull(homeTab)
         assertEquals(ToolRegistry.CLICK_LABEL, homeTab!!.name)

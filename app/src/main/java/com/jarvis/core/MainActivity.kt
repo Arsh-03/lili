@@ -198,6 +198,7 @@ class MainActivity : ComponentActivity() {
             val result = contentResolver.openInputStream(uri)?.use { input ->
                 ModelImporter.importFromStream(filesDir, displayName, input)
             } ?: return "Could not open selected file."
+            JarvisApp.instance.liteRtEngine.refreshModelInfo()
             result.message
         } catch (t: Throwable) {
             "Import failed: ${t.message}"
@@ -733,6 +734,102 @@ private fun DiagnosticsScreen(
                 Text("Pruned Nodes: ${a11yState.prunedNodeCount} (~${a11yState.estimatedTokens} / 1024 tok)")
                 OutlinedButton(onClick = onOpenAccessibilitySettings) {
                     Text("Open Accessibility Settings")
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val app = JarvisApp.instance
+                val deepBrain = app.liteRtEngine
+                val brainState by deepBrain.state.collectAsState()
+                var chatInput by remember { mutableStateOf("") }
+                var speakReplies by remember { mutableStateOf(true) }
+                var cleanedIntent by remember { mutableStateOf("") }
+                var cleanedAnswer by remember { mutableStateOf("") }
+
+                Text("Deep Brain Chat & Analysis (LiteRT-LM)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Model: ${brainState.modelFileName}" +
+                        if (brainState.isModelPresent) " (${deepBrain.formatSize(brainState.modelSizeMb)})" else " (import .litertlm)"
+                )
+                Text("Status: ${brainState.status} | Loaded: ${brainState.isLoaded}")
+                if (brainState.lastError != null) {
+                    Text("Note: ${brainState.lastError}", style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedTextField(
+                    value = chatInput,
+                    onValueChange = { chatInput = it },
+                    label = { Text("Ask Lili, analyze, or paste messy text") },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        enabled = !brainState.isBusy && chatInput.isNotBlank(),
+                        onClick = {
+                            val prompt = chatInput.trim()
+                            chatInput = ""
+                            app.agentScope.launch {
+                                val reply = deepBrain.chat(prompt)
+                                if (speakReplies &&
+                                    app.ttsEngine.getAvailability() == TtsAvailability.READY &&
+                                    reply.isNotBlank() &&
+                                    !reply.startsWith("Deep Brain error:")
+                                ) {
+                                    app.ttsEngine.speak(reply)
+                                }
+                            }
+                        }
+                    ) { Text(if (brainState.isBusy) "..." else "Ask") }
+                    OutlinedButton(
+                        enabled = !brainState.isBusy && voiceState.lastTranscript.isNotBlank(),
+                        onClick = {
+                            val raw = voiceState.lastTranscript
+                            val activePkg = a11yState.activePackage
+                            app.agentScope.launch {
+                                val res = deepBrain.cleanAndInterpret(raw, activePkg)
+                                cleanedIntent = res.intent
+                                cleanedAnswer = res.answer
+                                if (speakReplies &&
+                                    app.ttsEngine.getAvailability() == TtsAvailability.READY &&
+                                    res.answer.isNotBlank()
+                                ) {
+                                    app.ttsEngine.speak(res.answer)
+                                }
+                            }
+                        }
+                    ) { Text("Clean Heard") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { speakReplies = !speakReplies }) {
+                        Text(if (speakReplies) "Speak: ON ✓" else "Speak: OFF")
+                    }
+                    OutlinedButton(onClick = { deepBrain.clearChatHistory() }) { Text("Clear Chat") }
+                    OutlinedButton(onClick = {
+                        app.agentScope.launch { deepBrain.unloadAsync() }
+                    }) { Text("Unload") }
+                }
+                if (cleanedIntent.isNotEmpty() || cleanedAnswer.isNotEmpty()) {
+                    Text("Cleaned Intent: $cleanedIntent", style = MaterialTheme.typography.bodySmall)
+                    if (cleanedAnswer.isNotEmpty()) {
+                        Text("Analysis: $cleanedAnswer", style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (cleanedIntent.isNotEmpty()) {
+                        OutlinedButton(onClick = {
+                            val cmd = cleanedIntent
+                            app.agentScope.launch {
+                                app.agentController.processCommand(cmd)
+                            }
+                        }) { Text("Run Cleaned Intent") }
+                    }
+                }
+                if (brainState.messages.isNotEmpty()) {
+                    brainState.messages.takeLast(6).forEach { (role, text) ->
+                        Text(
+                            "$role: $text",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             }
         }

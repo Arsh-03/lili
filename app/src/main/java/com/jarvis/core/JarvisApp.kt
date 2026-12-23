@@ -71,6 +71,9 @@ class JarvisApp : Application() {
     lateinit var fallbackManager: FallbackLlmManager
         private set
 
+    lateinit var liteRtEngine: com.jarvis.core.agent.LiteRtLmEngine
+        private set
+
     lateinit var agentController: AgentLoopController
         private set
 
@@ -109,9 +112,40 @@ class JarvisApp : Application() {
             contactAliases.learn(spoken, actual)
         }
 
+        liteRtEngine = com.jarvis.core.agent.LiteRtLmEngine(
+            litertDir = ModelPaths.litertDir(filesDir),
+            cacheDir = java.io.File(cacheDir, "litertlm"),
+            hasMemoryHeadroom = { memoryMonitor.refresh().canLoadFallbackModel() }
+        )
+        val nativeFallbackRuntime = com.jarvis.core.agent.NativeFallbackRuntime()
+        val compositeFallbackRuntime = object : com.jarvis.core.agent.FallbackRuntime {
+            override fun load(config: FallbackConfig): Boolean {
+                return if (liteRtEngine.hasModel()) {
+                    liteRtEngine.load(config)
+                } else {
+                    nativeFallbackRuntime.load(config)
+                }
+            }
+
+            override fun generate(prompt: String, maxTokens: Int): String {
+                return if (liteRtEngine.hasModel()) {
+                    liteRtEngine.generate(prompt, maxTokens)
+                } else {
+                    nativeFallbackRuntime.generate(prompt, maxTokens)
+                }
+            }
+
+            override fun unload(): Boolean {
+                val liteOk = liteRtEngine.unload()
+                val nativeOk = nativeFallbackRuntime.unload()
+                return liteOk && nativeOk
+            }
+        }
+
         fallbackManager = FallbackLlmManager(
             cameraController = mirageController,
             hasMemoryHeadroom = { memoryMonitor.refresh().canLoadFallbackModel() },
+            runtime = compositeFallbackRuntime,
             config = FallbackConfig(modelPath = resolveFallbackModelPath()),
             scope = agentScope,
             dialectNormalizer = dialectNormalizer
@@ -209,6 +243,8 @@ class JarvisApp : Application() {
     }
 
     fun resolveFallbackModelPath(): String {
+        val litert = ModelPaths.resolveLiteRtModelFile(ModelPaths.litertDir(filesDir))
+        if (litert != null) return litert.absolutePath
         val dir = ModelPaths.fallbackDir(filesDir)
         val firstCact = dir.listFiles()
             ?.firstOrNull { it.isFile && it.name.endsWith(".cact", ignoreCase = true) }
@@ -216,9 +252,16 @@ class JarvisApp : Application() {
     }
 
     private fun runFallback(prompt: String): String {
-        return runBlocking {
+        val raw = runBlocking {
             fallbackManager.generate(prompt)
         }
+        if (liteRtEngine.hasModel() && ttsEngine.getAvailability() == TtsAvailability.READY) {
+            val cleanReply = com.jarvis.core.agent.LiteRtPromptHelper.formatFallbackReply(raw)
+            if (cleanReply.isNotBlank() && !cleanReply.contains("ERROR") && !cleanReply.contains("FAILED")) {
+                agentScope.launch { ttsEngine.speak(cleanReply) }
+            }
+        }
+        return raw
     }
 
     private fun runMirageInspect(query: String): ToolExecutionResult {
@@ -247,8 +290,11 @@ class JarvisApp : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
-        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && NativeBridge.isLibraryLoaded()) {
-            NativeBridge.unloadFallbackModel()
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) {
+            agentScope.launch { liteRtEngine.unloadAsync() }
+            if (NativeBridge.isLibraryLoaded()) {
+                NativeBridge.unloadFallbackModel()
+            }
             System.gc()
         }
         memoryMonitor.refresh()

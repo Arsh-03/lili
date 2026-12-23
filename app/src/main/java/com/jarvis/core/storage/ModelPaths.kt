@@ -63,6 +63,7 @@ object ModelPaths {
     const val VAD_SUBDIR = "vad"
     const val SPEAKER_SUBDIR = "speaker"
     const val FALLBACK_SUBDIR = "fallback"
+    const val LITERT_SUBDIR = "litert"
     const val DEFAULT_FALLBACK_FILENAME = "qwen3.5-2b-int4.cact"
     const val DEFAULT_SILERO_VAD_FILENAME = "silero_vad.onnx"
     const val DEFAULT_SPEAKER_FILENAME = "wespeaker_en_voxceleb_resnet34_LM.onnx"
@@ -79,6 +80,8 @@ object ModelPaths {
 
     fun fallbackDir(filesDir: File): File = File(modelsDir(filesDir), FALLBACK_SUBDIR)
 
+    fun litertDir(filesDir: File): File = File(modelsDir(filesDir), LITERT_SUBDIR)
+
     fun defaultFallbackModelFile(filesDir: File): File =
         File(fallbackDir(filesDir), DEFAULT_FALLBACK_FILENAME)
 
@@ -89,6 +92,7 @@ object ModelPaths {
         vadDir(filesDir).mkdirs()
         speakerDir(filesDir).mkdirs()
         fallbackDir(filesDir).mkdirs()
+        litertDir(filesDir).mkdirs()
         return root
     }
 
@@ -176,9 +180,13 @@ object ModelPaths {
     private fun resolveWhisperFilesInSingleDir(dir: File): WhisperResolvedFiles {
         val files = dir.listFiles()?.filter { it.isFile && it.length() > 0L }.orEmpty()
         val encoder = files.firstOrNull { it.name.lowercase().endsWith("-encoder.int8.onnx") }
+            ?: files.firstOrNull { it.name.lowercase() == "encoder.int8.onnx" }
             ?: files.firstOrNull { it.name.lowercase().endsWith("-encoder.onnx") }
+            ?: files.firstOrNull { it.name.lowercase() == "encoder.onnx" }
         val decoder = files.firstOrNull { it.name.lowercase().endsWith("-decoder.int8.onnx") }
+            ?: files.firstOrNull { it.name.lowercase() == "decoder.int8.onnx" }
             ?: files.firstOrNull { it.name.lowercase().endsWith("-decoder.onnx") }
+            ?: files.firstOrNull { it.name.lowercase() == "decoder.onnx" }
         val tokens = files.firstOrNull { it.name.lowercase().endsWith("-tokens.txt") }
             ?: files.firstOrNull { it.name.lowercase() == "tokens.txt" }
         return WhisperResolvedFiles(encoder, decoder, tokens)
@@ -188,6 +196,13 @@ object ModelPaths {
         val lower = fileName.trim().lowercase()
         if (!lower.endsWith(".cact")) return false
         return lower.contains("qwen") || lower.contains("gemma") || lower.contains("fallback")
+    }
+
+    fun resolveLiteRtModelFile(litertDir: File): File? {
+        return litertDir.listFiles()
+            ?.filter { it.isFile && it.length() > 0L && it.name.lowercase().endsWith(".litertlm") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.firstOrNull()
     }
 
     fun resolveVadModelFile(vadDir: File): File? {
@@ -226,8 +241,12 @@ object ModelPaths {
         val lower = fileName.trim().lowercase()
         return lower.endsWith("-encoder.int8.onnx") ||
             lower.endsWith("-encoder.onnx") ||
+            lower == "encoder.int8.onnx" ||
+            lower == "encoder.onnx" ||
             lower.endsWith("-decoder.int8.onnx") ||
             lower.endsWith("-decoder.onnx") ||
+            lower == "decoder.int8.onnx" ||
+            lower == "decoder.onnx" ||
             lower.endsWith("-tokens.txt")
     }
 }

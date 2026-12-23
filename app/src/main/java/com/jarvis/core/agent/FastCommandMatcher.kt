@@ -249,13 +249,13 @@ object FastCommandMatcher {
     private val ARTICLE_THE_REGEX = Regex("\\bthe\\b")
     private val CLOSE_APP_REGEX = Regex("^close\\s+[a-z0-9 ]{2,25}$")
     private val DRAFT_VERB_PREFIX_REGEX = Regex(
-        "^(?:send\\s+(?:a\\s+)?message\\s+to|message|whatsapp|text|dm)\\s+(.+)$"
+        "^(?:(?:send\\s+(?:a\\s+)?message\\s+to|message|whatsapp|text|dm)\\s+|open\\s+(?:a\\s+)?group\\s+chat\\s+(?:(?:named|called|with)\\s+)?|open\\s+(?:a\\s+)?chat\\s+(?:(?:named|called|with)\\s+)?|open\\s+group\\s+(?:named|called)\\s+)(.+)$"
     )
     private val EXPLICIT_CONTACT_ONLY_REGEX = Regex(
-        "^(?:to\\s+)?(?:a\\s+person\\s+named|person\\s+named|someone\\s+named|a\\s+guy\\s+named|guy\\s+named|contact\\s+named|friend\\s+named|named)\\s+"
+        "^(?:to\\s+)?(?:a\\s+person\\s+named|person\\s+named|someone\\s+named|a\\s+guy\\s+named|guy\\s+named|contact\\s+named|friend\\s+named|a\\s+group\\s+named|group\\s+named|named)\\s+"
     )
     private val CONTACT_FILLER_REGEX = Regex(
-        "^(?:to\\s+)?(?:(?:my\\s+friend|my\\s+brother|my\\s+sister|my\\s+contact|a\\s+person\\s+named|person\\s+named|someone\\s+named|a\\s+guy\\s+named|guy\\s+named|contact\\s+named|friend\\s+named|named)\\s+)+"
+        "^(?:to\\s+)?(?:(?:my\\s+friend|my\\s+brother|my\\s+sister|my\\s+contact|a\\s+person\\s+named|person\\s+named|someone\\s+named|a\\s+guy\\s+named|guy\\s+named|contact\\s+named|friend\\s+named|a\\s+group\\s+named|group\\s+named|named|called)\\s+)+"
     )
     private val SHORT_MESSAGE_STARTERS = setOf(
         "hi", "hii", "hiii", "hey", "heyy", "hello", "helo", "yo", "sup",

@@ -324,6 +324,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         val root = rootInActiveWindow ?: return false
         val pkg = root.packageName?.toString().orEmpty()
         if (PackageGuard.isBlocked(pkg)) return false
+        val isWhatsApp = pkg.contains("whatsapp", ignoreCase = true)
         val cleaned = targetLabel.trim().lowercase()
             .replace(Regex("\\s+(?:page|tab|button|section|screen|icon|option)$"), "")
             .trim()
@@ -339,11 +340,34 @@ class JarvisAccessibilityService : AccessibilityService() {
         var bestScore = 0
         var bestNode: AccessibilityNodeInfo? = null
 
+        fun isAvatarOrDpNode(node: AccessibilityNodeInfo): Boolean {
+            val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+            val cls = node.className?.toString()?.substringAfterLast('.')?.lowercase().orEmpty()
+            val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+            return id.contains("contact_photo") ||
+                id.contains("profile_pic") ||
+                id.contains("avatar") ||
+                id.contains("photo") ||
+                id.contains("picture") ||
+                desc.contains("profile picture") ||
+                desc.contains("profile photo") ||
+                desc.contains("group icon") ||
+                (isWhatsApp && fuzzyContact && (cls == "imageview" || cls == "imagebutton"))
+        }
+
         fun findClickableTarget(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
             var cur: AccessibilityNodeInfo? = node
             var hops = 0
-            while (cur != null && hops < 4) {
-                if (cur.isClickable && cur.isEnabled) return cur
+            while (cur != null && hops < 5) {
+                if (cur.isClickable && cur.isEnabled) {
+                    if (isWhatsApp && fuzzyContact && isAvatarOrDpNode(cur)) {
+                        // Never click the DP preview button when opening a chat!
+                        cur = cur.parent
+                        hops++
+                        continue
+                    }
+                    return cur
+                }
                 cur = cur.parent
                 hops++
             }
@@ -353,27 +377,49 @@ class JarvisAccessibilityService : AccessibilityService() {
         fun walk(node: AccessibilityNodeInfo?, depth: Int) {
             if (node == null || depth > 40) return
             if (node.isVisibleToUser) {
-                val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
-                val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-                val resId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
-                val candidates = listOf(text, desc, resId).filter { it.isNotEmpty() }
-                for (target in synonyms) {
-                    for (c in candidates) {
-                        val score = if (fuzzyContact) {
-                            com.jarvis.core.agent.ContactNameMatcher.score(target, c)
-                        } else {
-                            when {
-                                c == target -> 100
-                                c.startsWith(target) -> 80 - (c.length - target.length).coerceAtMost(20)
-                                c.contains(target) -> 55 - (c.length - target.length).coerceAtMost(20)
-                                else -> 0
+                val skipSelf = isWhatsApp && fuzzyContact && isAvatarOrDpNode(node)
+                if (!skipSelf) {
+                    val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                    val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                    val resId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                    val isContactNameField = isWhatsApp && fuzzyContact && (
+                        resId.contains("conversations_row_contact_name") ||
+                            resId.contains("row_contact_name") ||
+                            resId == "contact_name" ||
+                            resId == "name"
+                        )
+                    // Prefer actual visible text over contentDescription/resId for chat rows.
+                    val candidates = if (isWhatsApp && fuzzyContact) {
+                        listOf(text, desc).filter { it.isNotEmpty() }
+                    } else {
+                        listOf(text, desc, resId).filter { it.isNotEmpty() }
+                    }
+                    for (target in synonyms) {
+                        for ((idx, c) in candidates.withIndex()) {
+                            val baseScore = if (fuzzyContact) {
+                                com.jarvis.core.agent.ContactNameMatcher.score(target, c)
+                            } else {
+                                when {
+                                    c == target -> 100
+                                    c.startsWith(target) -> 80 - (c.length - target.length).coerceAtMost(20)
+                                    c.contains(target) -> 55 - (c.length - target.length).coerceAtMost(20)
+                                    else -> 0
+                                }
                             }
-                        }
-                        if (score > bestScore) {
-                            val clickable = findClickableTarget(node)
-                            if (clickable != null) {
-                                bestScore = score
-                                bestNode = clickable
+                            if (baseScore > 0) {
+                                val bonus = when {
+                                    isContactNameField -> 30
+                                    isWhatsApp && fuzzyContact && idx == 0 -> 15
+                                    else -> 0
+                                }
+                                val totalScore = baseScore + bonus
+                                if (totalScore > bestScore) {
+                                    val clickable = findClickableTarget(node)
+                                    if (clickable != null) {
+                                        bestScore = totalScore
+                                        bestNode = clickable
+                                    }
+                                }
                             }
                         }
                     }
@@ -386,6 +432,55 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         walk(root, 0)
         return bestNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
+    }
+
+    /**
+     * Targets the actual chat message composer box (e.g. WhatsApp `entry`),
+     * explicitly skipping search bars, and falls back to clipboard paste if ACTION_SET_TEXT fails.
+     */
+    fun inputMessageIntoChatBox(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (PackageGuard.isBlocked(pkg)) return false
+
+        var bestScore = -1
+        var bestNode: AccessibilityNodeInfo? = null
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 40) return
+            if (node.isEditable && node.isEnabled && node.isVisibleToUser) {
+                val id = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                val hint = (if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                    node.hintText?.toString().orEmpty()
+                } else "").lowercase()
+                val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+                val combined = "$id $hint $desc"
+
+                val isSearchBar = id.contains("search") || hint.contains("search") ||
+                    hint.contains("ask meta ai") || desc.contains("search")
+                if (!isSearchBar) {
+                    var score = 10
+                    if (id == "entry" || id.contains("conversation_entry") || id.contains("message_entry")) {
+                        score += 90
+                    }
+                    if (hint.contains("message") || desc.contains("message") || combined.contains("compose")) {
+                        score += 40
+                    }
+                    if (node.isFocused) score += 10
+                    if (score > bestScore) {
+                        bestScore = score
+                        bestNode = node
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+
+        walk(root, 0)
+        val target = bestNode ?: return false
+        return setTextWithPasteFallback(target, text)
     }
 
     fun inputTextIntoFirstEditable(text: String): Boolean {
@@ -413,11 +508,26 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         walk(root, 0)
         val target = focusedMatch ?: firstEditable ?: return false
+        return setTextWithPasteFallback(target, text)
+    }
+
+    private fun setTextWithPasteFallback(target: AccessibilityNodeInfo, text: String): Boolean {
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
         target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
+            return true
+        }
+        // Fallback for custom input views that reject ACTION_SET_TEXT.
+        return try {
+            val clipboard = getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            clipboard.setPrimaryClip(android.content.ClipData.newPlainText("lili_draft", text))
+            target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun clickShutterButton(): Boolean {

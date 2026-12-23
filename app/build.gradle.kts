@@ -99,8 +99,11 @@ dependencies {
     implementation(libs.androidx.camera.lifecycle)
     implementation(libs.kotlinx.coroutines.android)
 
-    // Pick up local sherpa-onnx AAR/JAR when placed in app/libs/ (offline TTS).
+    // Pick up local sherpa-onnx AAR/JAR when placed in app/libs/ (offline TTS/STT/VAD/speaker).
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar", "*.aar"))))
+
+    // Offline on-device Deep Brain LLM runtime (Gemma 4 E2B .litertlm). Zero permissions in AAR manifest.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
 
     // ZERO networking libraries allowed (no okhttp, retrofit, ktor).
     testImplementation(libs.junit)

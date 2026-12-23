@@ -31,6 +31,14 @@ object ModelImporter {
         val lower = cleanName.lowercase(Locale.US)
 
         return when {
+            lower.endsWith(".litertlm") -> {
+                copySingleFile(
+                    inputStream,
+                    File(ModelPaths.litertDir(filesDir), cleanName),
+                    labelPrefix = "litert/"
+                )
+            }
+
             lower.endsWith(".cact") -> {
                 val targetDir = if (ModelPaths.isFallbackCactName(cleanName)) {
                     ModelPaths.fallbackDir(filesDir)
@@ -83,7 +91,7 @@ object ModelImporter {
             else -> {
                 ModelImportResult(
                     ok = false,
-                    message = "Skipped '$cleanName' (pick .cact, Kokoro/Whisper .zip, .onnx, voices.bin, tokens.txt, or lexicon*.txt)"
+                    message = "Skipped '$cleanName' (pick .litertlm, .cact, Kokoro/Whisper .zip, .onnx, voices.bin, tokens.txt, or lexicon*.txt)"
                 )
             }
         }

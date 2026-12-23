@@ -220,3 +220,5 @@ Goal: Add Google AI Edge Eloquent's underlying runtime (`LiteRT-LM` + `gemma-4-E
 | 18 | Multi-Step Fixes, Smart Search & Contact Parsing | [`docs/18-multistep-fixes-and-search.md`](docs/18-multistep-fixes-and-search.md) |
 | 19 | Natural Speech, `mumma hi` Split Fix & Fuzzy Contact Matching | [`docs/19-natural-speech-and-contact-matching.md`](docs/19-natural-speech-and-contact-matching.md) |
 | 20 | Floating Always-On-Screen Bubble (Focus Mode) | [`docs/20-floating-focus-bubble.md`](docs/20-floating-focus-bubble.md) |
+| 21 | WhatsApp DP-Skip, Composer Paste Fallback & Group Chat Routing | [`docs/21-whatsapp-dp-composer-and-group-chat.md`](docs/21-whatsapp-dp-composer-and-group-chat.md) |
+| 22 | Offline Deep Brain via `LiteRT-LM` (`Gemma 4 E2B`) + Chat & Cleanup | [`docs/22-litert-lm-deep-brain-chat.md`](docs/22-litert-lm-deep-brain-chat.md) |

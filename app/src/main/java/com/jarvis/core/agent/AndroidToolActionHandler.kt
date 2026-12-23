@@ -274,9 +274,13 @@ class AndroidToolActionHandler(
             )
         }
 
-        sleepQuietly(500L)
-        // Type draft message — NEVER auto-tap Send.
-        val typedMsg = svc.inputTextIntoFirstEditable(targetMessage)
+        // Poll briefly for the chat composer box (excludes search bar; falls back to paste).
+        var typedMsg = false
+        val msgDeadline = System.currentTimeMillis() + 1_800L
+        while (System.currentTimeMillis() < msgDeadline && !typedMsg) {
+            sleepQuietly(300L)
+            typedMsg = svc.inputMessageIntoChatBox(targetMessage)
+        }
         return if (typedMsg) {
             ToolExecutionResult(
                 true,
@@ -287,7 +291,7 @@ class AndroidToolActionHandler(
             ToolExecutionResult(
                 false,
                 ToolRegistry.DRAFT_MESSAGE,
-                "Opened chat with $targetContact, but couldn't focus the message input."
+                "Opened chat with $targetContact, but couldn't find the message box to type \"$targetMessage\"."
             )
         }
     }
