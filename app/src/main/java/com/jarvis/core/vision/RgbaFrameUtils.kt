@@ -1,6 +1,7 @@
 package com.jarvis.core.vision
 
 import com.jarvis.core.agent.MiniJson
+import kotlin.math.min
 
 data class PackedRgbaFrame(
     val bytes: ByteArray,
@@ -13,6 +14,8 @@ data class PackedRgbaFrame(
  * and summarizing Mirage JSON output cleanly. 100% JVM unit-testable.
  */
 object RgbaFrameUtils {
+    const val MIRAGE_INPUT_SIZE = 512
+
     /**
      * Strips rowStride padding and non-4 pixelStride gaps into a tightly packed
      * `width * height * 4` RGBA buffer so Mirage never sees sheared scanlines.
@@ -84,8 +87,63 @@ object RgbaFrameUtils {
     }
 
     /**
-     * Extracts a human-readable summary from raw `cactus_describe()` JSON output.
-     * Falls back cleanly to raw trimmed text if Mirage returns a custom shape.
+     * Center-crops to a square and bilinearly resizes to [targetSize]x[targetSize]
+     * (Mirage's native conv stem is 512 px), avoiding aspect distortion and cutting RAM/latency.
+     */
+    fun centerCropResizeSquareRgba(
+        src: ByteArray,
+        width: Int,
+        height: Int,
+        targetSize: Int = MIRAGE_INPUT_SIZE
+    ): PackedRgbaFrame {
+        require(width > 0 && height > 0 && targetSize > 0) { "Invalid resize dimensions" }
+        if (width == targetSize && height == targetSize) {
+            return PackedRgbaFrame(src, width, height)
+        }
+
+        val side = min(width, height)
+        val cropX0 = (width - side) / 2
+        val cropY0 = (height - side) / 2
+        val scale = if (targetSize == 1) 0.0 else (side - 1).toDouble() / (targetSize - 1).toDouble()
+        val out = ByteArray(targetSize * targetSize * 4)
+
+        for (dy in 0 until targetSize) {
+            val sy = cropY0 + dy * scale
+            val y0 = sy.toInt().coerceIn(0, height - 1)
+            val y1 = (y0 + 1).coerceAtMost(height - 1)
+            val fy = sy - y0
+            val invFy = 1.0 - fy
+
+            for (dx in 0 until targetSize) {
+                val sx = cropX0 + dx * scale
+                val x0 = sx.toInt().coerceIn(0, width - 1)
+                val x1 = (x0 + 1).coerceAtMost(width - 1)
+                val fx = sx - x0
+                val invFx = 1.0 - fx
+
+                val i00 = (y0 * width + x0) * 4
+                val i10 = (y0 * width + x1) * 4
+                val i01 = (y1 * width + x0) * 4
+                val i11 = (y1 * width + x1) * 4
+                val dstIdx = (dy * targetSize + dx) * 4
+
+                for (c in 0..3) {
+                    val v00 = src[i00 + c].toInt() and 0xFF
+                    val v10 = src[i10 + c].toInt() and 0xFF
+                    val v01 = src[i01 + c].toInt() and 0xFF
+                    val v11 = src[i11 + c].toInt() and 0xFF
+                    val top = v00 * invFx + v10 * fx
+                    val bot = v01 * invFx + v11 * fx
+                    out[dstIdx + c] = (top * invFy + bot * fy).toInt().coerceIn(0, 255).toByte()
+                }
+            }
+        }
+        return PackedRgbaFrame(out, targetSize, targetSize)
+    }
+
+    /**
+     * Extracts a human-readable summary from raw `cactus_describe()` JSON output,
+     * combining description, high-confidence object scores, and OCR text lines.
      */
     fun summarizeMirageJson(rawJson: String): String {
         val trimmed = rawJson.trim()
@@ -98,24 +156,50 @@ object RgbaFrameUtils {
             return "$code: $msg"
         }
 
-        val text = listOf("description", "summary", "text", "caption", "result")
+        val parts = mutableListOf<String>()
+        val text = listOf("description", "summary", "caption", "result")
             .firstNotNullOfOrNull { key -> (obj[key] as? String)?.trim()?.takeIf { it.isNotEmpty() } }
-        if (text != null) return text
+        if (text != null) parts.add(text)
 
         val objects = obj["objects"] as? List<*>
         if (!objects.isNullOrEmpty()) {
-            val labels = objects.mapNotNull { entry ->
+            val formatted = objects.mapNotNull { entry ->
                 when (entry) {
                     is String -> entry.trim().takeIf { it.isNotEmpty() }
-                    is Map<*, *> -> (entry["label"] ?: entry["name"])?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                    is Map<*, *> -> {
+                        val label = (entry["label"] ?: entry["name"])?.toString()?.trim()
+                            ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        val score = (entry["score"] as? Number)?.toDouble()
+                        if (score != null) {
+                            "$label (${(score * 100.0).toInt()}%)"
+                        } else {
+                            label
+                        }
+                    }
                     else -> null
                 }
-            }
-            if (labels.isNotEmpty()) {
-                return "Detected: ${labels.distinct().joinToString(", ")}"
+            }.distinct().take(6)
+            if (formatted.isNotEmpty()) {
+                parts.add("Objects: ${formatted.joinToString(", ")}")
             }
         }
 
-        return trimmed
+        val textField = obj["text"]
+        when (textField) {
+            is String -> textField.trim().takeIf { it.isNotEmpty() }?.let { parts.add("Text: $it") }
+            is List<*> -> {
+                val lines = textField.mapNotNull { entry ->
+                    when (entry) {
+                        is String -> entry.trim().takeIf { it.isNotEmpty() }
+                        is Map<*, *> -> (entry["text"] ?: entry["value"])?.toString()?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                        else -> null
+                    }
+                }.distinct().take(5)
+                if (lines.isNotEmpty()) parts.add("Text: ${lines.joinToString(" | ")}")
+            }
+        }
+
+        return if (parts.isNotEmpty()) parts.joinToString("\n") else trimmed
     }
 }

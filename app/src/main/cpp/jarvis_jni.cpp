@@ -296,12 +296,16 @@ Java_com_jarvis_core_native_NativeBridge_transcribeAudio(
     }
     env->ReleaseShortArrayElements(pcm_samples, pcm, JNI_ABORT);
 
+    // Bias Whistle toward Lili's core English/Romanized command vocabulary.
+    static const char* kCommandKeywords =
+        "flashlight\ntorch\nwifi\nbluetooth\nsettings\ncamera\nscroll\nopen\nclick\nstop\nyes\nno\nhaan\nnahi\nnako\nkholo\nband\nchalu";
+
     std::vector<char> out(65536, 0);
     int rc = cactus_transcribe(
         pcm_float.data(),
         static_cast<int>(n),
         "en",
-        nullptr,
+        kCommandKeywords,
         0,
         out.data(),
         static_cast<int>(out.size())
@@ -312,7 +316,7 @@ Java_com_jarvis_core_native_NativeBridge_transcribeAudio(
             pcm_float.data(),
             static_cast<int>(n),
             "en",
-            nullptr,
+            kCommandKeywords,
             0,
             out.data(),
             static_cast<int>(out.size())
@@ -373,8 +377,12 @@ Java_com_jarvis_core_native_NativeBridge_analyzeFrame(
     env->ReleaseByteArrayElements(rgba_bytes, rgba, JNI_ABORT);
 
     const std::string query = jstring_to_std(env, query_j);
-    // cactus_describe() expects a JSON options object (or nullptr for default description/objects/text).
-    const char* options_ptr = (!query.empty() && query[0] == '{') ? query.c_str() : nullptr;
+    // Filter out noisy low-confidence boxes and bulky segmentation masks by default.
+    static const char* kDefaultMirageOptions =
+        "{\"sections\":[\"description\",\"objects\",\"text\"],"
+        "\"fields\":[\"bbox\",\"score\"],"
+        "\"conf\":0.35,\"text_conf\":0.45,\"max_objects\":10,\"max_text_lines\":8}";
+    const char* options_ptr = (!query.empty() && query[0] == '{') ? query.c_str() : kDefaultMirageOptions;
 
     std::vector<char> out(65536, 0);
     int rc = cactus_describe(

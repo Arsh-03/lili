@@ -89,7 +89,7 @@ class AgentLoopController(
                         raw = trimmed,
                         normalized = normalized,
                         decision = "FALLBACK (${decision.reason}, ${formatConf(decision.confidence)})",
-                        routeRaw = fallbackResult ?: rawRoute,
+                        routeRaw = rawRoute,
                         pendingPrompt = null,
                         result = summary
                     )

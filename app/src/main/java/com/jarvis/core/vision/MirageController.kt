@@ -247,12 +247,18 @@ class MirageController(
                 height = image.height,
                 rotationDegrees = image.imageInfo.rotationDegrees
             )
+            val resized = RgbaFrameUtils.centerCropResizeSquareRgba(
+                src = upright.bytes,
+                width = upright.width,
+                height = upright.height,
+                targetSize = RgbaFrameUtils.MIRAGE_INPUT_SIZE
+            )
 
             val query = currentQuery
             val resultJson = NativeBridge.analyzeFrame(
-                rgbaBytes = upright.bytes,
-                width = upright.width,
-                height = upright.height,
+                rgbaBytes = resized.bytes,
+                width = resized.width,
+                height = resized.height,
                 query = query
             )
             val summary = RgbaFrameUtils.summarizeMirageJson(resultJson)

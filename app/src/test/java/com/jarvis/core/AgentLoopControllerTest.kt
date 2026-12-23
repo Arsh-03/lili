@@ -142,6 +142,7 @@ class AgentLoopControllerTest {
         replyJson = """{"ok":false,"error_code":"LOW_MEMORY_HEADROOM","message":"Insufficient RAM"}"""
         val errState = controller.processCommand("explain quantum physics")
         assertEquals("LOW_MEMORY_HEADROOM: Insufficient RAM", errState.lastActionResult)
+        assertEquals("""{"function_calls":[],"confidence":0.05}""", errState.lastRouteRaw)
     }
 
     @Test

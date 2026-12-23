@@ -62,4 +62,22 @@ class VadChunkerTest {
         }
         assertNull(emitted)
     }
+
+    @Test
+    fun preservesPreRollAudioBeforeSpeechOnset() {
+        val vad = VadChunker(silenceHangoverMs = 300, minSpeechMs = 200, preRollMs = 200)
+        // 200 ms quiet lead-in (amplitude 100)
+        repeat(2) { assertNull(vad.processFrame(frameOf(100))) }
+        // 300 ms speech (amplitude 1500)
+        repeat(3) { assertNull(vad.processFrame(frameOf(1500))) }
+        // 300 ms silence to flush
+        var chunk: ShortArray? = null
+        repeat(3) {
+            val out = vad.processFrame(frameOf(0))
+            if (out != null) chunk = out
+        }
+        assertNotNull(chunk)
+        // First sample should come from the quiet lead-in pre-roll buffer (100), not clipped speech.
+        assertTrue("Expected pre-roll sample 100, got ${chunk!![0]}", chunk!![0] == 100.toShort())
+    }
 }

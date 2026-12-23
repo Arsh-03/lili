@@ -60,12 +60,25 @@ class RgbaFrameUtilsTest {
             RgbaFrameUtils.summarizeMirageJson("""{"description":"A coffee mug on a wooden desk."}""")
         )
         assertEquals(
-            "Detected: bottle, phone",
-            RgbaFrameUtils.summarizeMirageJson("""{"objects":[{"label":"bottle"},{"name":"phone"}]}""")
+            "Objects: bottle (84%), phone\nText: OPEN",
+            RgbaFrameUtils.summarizeMirageJson(
+                """{"objects":[{"label":"bottle","score":0.84},{"name":"phone"}],"text":[{"text":"OPEN"}]}"""
+            )
         )
         assertEquals(
             "MODEL_NOT_LOADED: Import mirage.cact",
             RgbaFrameUtils.summarizeMirageJson("""{"ok":false,"error_code":"MODEL_NOT_LOADED","message":"Import mirage.cact"}""")
         )
+    }
+
+    @Test
+    fun centerCropResizeProducesExpectedSquareBuffer() {
+        // 4x2 uniform RGBA frame -> 2x2 square output
+        val src = ByteArray(4 * 2 * 4) { 120.toByte() }
+        val resized = RgbaFrameUtils.centerCropResizeSquareRgba(src, width = 4, height = 2, targetSize = 2)
+        assertEquals(2, resized.width)
+        assertEquals(2, resized.height)
+        assertEquals(2 * 2 * 4, resized.bytes.size)
+        assertEquals(120.toByte(), resized.bytes[0])
     }
 }
