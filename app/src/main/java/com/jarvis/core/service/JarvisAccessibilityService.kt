@@ -41,10 +41,18 @@ class JarvisAccessibilityService : AccessibilityService() {
     // Maps PrunedNode.id -> AccessibilityNodeInfo for click_node / input_text execution.
     private val nodeLock = Any()
     private val nodeMap = mutableMapOf<Int, AccessibilityNodeInfo>()
+    private var pruneThread: android.os.HandlerThread? = null
+    private var pruneHandler: android.os.Handler? = null
+
+    @Volatile
+    private var lastPruneTimeMs: Long = 0L
 
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
+        val thread = android.os.HandlerThread("lili-a11y-prune").apply { start() }
+        pruneThread = thread
+        pruneHandler = android.os.Handler(thread.looper)
         _state.value = _state.value.copy(connected = true)
     }
 
@@ -94,7 +102,25 @@ class JarvisAccessibilityService : AccessibilityService() {
             }
         }
 
-        captureAndPruneCurrentScreen(pkg)
+        // Throttle heavy tree walks (off main thread) so scrolling/typing stays butter-smooth.
+        val isWindowChange = event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED
+        val now = System.currentTimeMillis()
+        if (!isWindowChange && (now - lastPruneTimeMs) < 450L) {
+            return
+        }
+        lastPruneTimeMs = now
+        val handler = pruneHandler
+        if (handler != null) {
+            handler.post {
+                try {
+                    captureAndPruneCurrentScreen(pkg)
+                } catch (_: Throwable) {
+                    // Window may have detached mid-walk.
+                }
+            }
+        } else {
+            captureAndPruneCurrentScreen(pkg)
+        }
     }
 
     private fun extractClickedContactName(event: AccessibilityEvent): String? {
@@ -129,6 +155,10 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     override fun onDestroy() {
         clearNodeMap()
+        pruneHandler?.removeCallbacksAndMessages(null)
+        pruneHandler = null
+        pruneThread?.quitSafely()
+        pruneThread = null
         instance = null
         _state.value = AccessibilitySnapshotState(connected = false)
         super.onDestroy()

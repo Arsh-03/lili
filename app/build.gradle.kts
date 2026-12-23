@@ -33,6 +33,20 @@ android {
         }
     }
 
+    val customDebugKeystore = (project.findProperty("debugKeystorePath") as? String)
+        ?.takeIf { it.isNotBlank() && file(it).isFile }
+        ?.let { file(it) }
+    if (customDebugKeystore != null) {
+        signingConfigs {
+            getByName("debug") {
+                storeFile = customDebugKeystore
+                storePassword = (project.findProperty("debugKeystorePassword") as? String) ?: "android"
+                keyAlias = (project.findProperty("debugKeyAlias") as? String) ?: "androiddebugkey"
+                keyPassword = (project.findProperty("debugKeyPassword") as? String) ?: "android"
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
@@ -43,6 +57,9 @@ android {
         }
         debug {
             isDebuggable = true
+            if (customDebugKeystore != null) {
+                signingConfig = signingConfigs.getByName("debug")
+            }
         }
     }
 
@@ -104,8 +121,9 @@ dependencies {
     // Pick up local sherpa-onnx AAR/JAR when placed in app/libs/ (offline TTS/STT/VAD/speaker).
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar", "*.aar"))))
 
-    // Offline on-device Deep Brain LLM runtime (Gemma 4 E2B .litertlm). Zero permissions in AAR manifest.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.21.0")
+    // Offline on-device Deep Brain LLM runtime (Gemma 4 E2B .litertlm).
+    // 0.18.0 uses Java 21 bytecode (major 65) + Kotlin 2.4.0 + zero permissions in AAR manifest.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
 
     // ZERO networking libraries allowed (no okhttp, retrofit, ktor).
     testImplementation(libs.junit)

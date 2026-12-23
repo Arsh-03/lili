@@ -333,6 +333,7 @@ class VoiceForegroundService : Service() {
         captureJob = scope.launch {
             val frame = ShortArray(FRAME_SAMPLES)
             var wakeArmed = (wakeWordDetector == null)
+            var lastRmsUiUpdateMs = 0L
             try {
                 recorder.startRecording()
                 while (isActive) {
@@ -350,13 +351,17 @@ class VoiceForegroundService : Service() {
 
                     // While user holds/toggles the Focus Bubble, buffer continuously up to 15s
                     // ignoring VAD silence cutoffs so natural pauses are never clipped.
+                    val nowMs = System.currentTimeMillis()
                     if (focusActive) {
-                        val rmsFocus = computeQuickRms(frame, readCount)
-                        _state.value = _state.value.copy(
-                            lastRms = rmsFocus,
-                            focusRecording = true,
-                            status = "FOCUS_RECORDING"
-                        )
+                        if (nowMs - lastRmsUiUpdateMs >= 450L) {
+                            lastRmsUiUpdateMs = nowMs
+                            val rmsFocus = computeQuickRms(frame, readCount)
+                            _state.value = _state.value.copy(
+                                lastRms = rmsFocus,
+                                focusRecording = true,
+                                status = "FOCUS_RECORDING"
+                            )
+                        }
                         val autoFlushed = appendFocusFrame(frame, readCount)
                         if (autoFlushed != null) {
                             _state.value = _state.value.copy(focusRecording = false, status = "LISTENING")
@@ -377,12 +382,17 @@ class VoiceForegroundService : Service() {
                         }
                     }
 
-                    val rms = computeQuickRms(frame, readCount)
                     val silero = sileroVadEngine
                     val sileroActive = silero?.ensureLoaded() == true
                     if (sileroActive && silero != null) {
                         val chunks = silero.processFrame(frame, readCount)
-                        _state.value = _state.value.copy(lastRms = rms, vadMode = "SILERO")
+                        if (nowMs - lastRmsUiUpdateMs >= 450L) {
+                            lastRmsUiUpdateMs = nowMs
+                            _state.value = _state.value.copy(
+                                lastRms = computeQuickRms(frame, readCount),
+                                vadMode = "SILERO"
+                            )
+                        }
                         for (chunk in chunks) {
                             handleSpeechChunk(chunk, forceBypassWake = false)
                             if (wakeWordDetector != null) {
@@ -391,7 +401,10 @@ class VoiceForegroundService : Service() {
                         }
                     } else {
                         val chunk = vadChunker.processFrame(frame, readCount)
-                        _state.value = _state.value.copy(lastRms = vadChunker.lastRms, vadMode = "RMS")
+                        if (nowMs - lastRmsUiUpdateMs >= 450L) {
+                            lastRmsUiUpdateMs = nowMs
+                            _state.value = _state.value.copy(lastRms = vadChunker.lastRms, vadMode = "RMS")
+                        }
                         if (chunk != null) {
                             handleSpeechChunk(chunk, forceBypassWake = false)
                             if (wakeWordDetector != null) {

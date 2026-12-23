@@ -282,7 +282,22 @@ private fun DiagnosticsScreen(
     val fallbackState by fallbackManager.state.collectAsState()
 
     var engineStatus by remember { mutableStateOf(NativeBridge.readStatus()) }
-    var initResult by remember { mutableStateOf(NativeBridge.initializeModels(modelsDirPath)) }
+    var initResult by remember {
+        mutableStateOf(
+            com.jarvis.core.native.ModelInitResult(
+                ok = false,
+                cactusLinked = engineStatus.cactusLinked,
+                whistleFilePresent = false,
+                mirageFilePresent = false,
+                needleFilePresent = false,
+                whistleLoaded = false,
+                mirageLoaded = false,
+                needleLoaded = false,
+                peakRamMb = engineStatus.rssMb,
+                errorCode = null
+            )
+        )
+    }
     var ttsStatus by remember { mutableStateOf(ttsAvailabilityProvider()) }
     var ttsMissing by remember { mutableStateOf(ttsMissingProvider()) }
     var whisperStatus by remember { mutableStateOf(whisperEngine.checkAvailability().name) }
@@ -305,12 +320,11 @@ private fun DiagnosticsScreen(
     var aliasPhrase by remember { mutableStateOf("") }
     var aliasTarget by remember { mutableStateOf("") }
     var savedAliases by remember { mutableStateOf(dialectNormalizer.listAliases()) }
+    var backupNote by remember { mutableStateOf("") }
 
-    onRegisterImportCallback { note ->
-        importNote = note
+    fun refreshAllModelStates() {
         memoryMonitor.refresh()
         engineStatus = NativeBridge.readStatus()
-        initResult = NativeBridge.initializeModels(modelsDirPath)
         ttsStatus = ttsAvailabilityProvider()
         ttsMissing = ttsMissingProvider()
         whisperStatus = whisperEngine.checkAvailability().name
@@ -322,6 +336,25 @@ private fun DiagnosticsScreen(
         speakerModelName = VoiceForegroundService.speakerVerifier?.activeModelName() ?: "none"
         speakerStored = VoiceForegroundService.speakerVerifier?.stored()
         VoiceForegroundService.refreshSpeakerStatus()
+        JarvisApp.instance.liteRtEngine.refreshModelInfo()
+        savedAliases = dialectNormalizer.listAliases()
+    }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val loaded = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+            NativeBridge.initializeModels(modelsDirPath)
+        }
+        initResult = loaded
+        refreshAllModelStates()
+    }
+
+    onRegisterImportCallback { note ->
+        importNote = note
+        JarvisApp.instance.agentScope.launch {
+            val loaded = NativeBridge.initializeModels(modelsDirPath)
+            initResult = loaded
+        }
+        refreshAllModelStates()
     }
 
     Column(
@@ -388,6 +421,115 @@ private fun DiagnosticsScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Test Kokoro Speak")
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val safCtx = androidx.compose.ui.platform.LocalContext.current
+                val app = JarvisApp.instance
+                var busyBackup by remember { mutableStateOf(false) }
+
+                val folderLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocumentTree()
+                ) { treeUri ->
+                    if (treeUri != null) {
+                        busyBackup = true
+                        backupNote = "Scanning folder..."
+                        app.agentScope.launch {
+                            val res = com.jarvis.core.storage.FolderModelImporter.importTree(
+                                resolver = safCtx.contentResolver,
+                                treeUri = treeUri,
+                                filesDir = safCtx.filesDir,
+                                onProgress = { msg -> backupNote = msg }
+                            )
+                            val loaded = NativeBridge.initializeModels(modelsDirPath)
+                            initResult = loaded
+                            backupNote = res.summary
+                            busyBackup = false
+                            refreshAllModelStates()
+                        }
+                    }
+                }
+
+                val exportBackupLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    ActivityResultContracts.CreateDocument("application/json")
+                ) { uri ->
+                    if (uri != null) {
+                        busyBackup = true
+                        app.agentScope.launch {
+                            val json = com.jarvis.core.storage.SetupBackupManager.exportJson(
+                                voiceprintStore = app.voiceprintStore,
+                                dialectNormalizer = dialectNormalizer,
+                                contactAliases = app.contactAliases
+                            )
+                            val msg = try {
+                                safCtx.contentResolver.openOutputStream(uri)?.use { out ->
+                                    out.write(json.toByteArray(Charsets.UTF_8))
+                                }
+                                "Backup saved offline (voiceprint + aliases)."
+                            } catch (t: Throwable) {
+                                "Backup failed: ${t.message}"
+                            }
+                            backupNote = msg
+                            busyBackup = false
+                        }
+                    }
+                }
+
+                val importBackupLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    ActivityResultContracts.OpenDocument()
+                ) { uri ->
+                    if (uri != null) {
+                        busyBackup = true
+                        app.agentScope.launch {
+                            val msg = try {
+                                val text = safCtx.contentResolver.openInputStream(uri)?.use { input ->
+                                    input.bufferedReader(Charsets.UTF_8).readText()
+                                }.orEmpty()
+                                com.jarvis.core.storage.SetupBackupManager.importJson(
+                                    rawJson = text,
+                                    voiceprintStore = app.voiceprintStore,
+                                    dialectNormalizer = dialectNormalizer,
+                                    contactAliases = app.contactAliases
+                                ).message
+                            } catch (t: Throwable) {
+                                "Restore failed: ${t.message}"
+                            }
+                            backupNote = msg
+                            busyBackup = false
+                            refreshAllModelStates()
+                        }
+                    }
+                }
+
+                Text("Backup, Restore & Bulk Import", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Save your voiceprint vector + dialect & contact aliases to one JSON file, or bulk-import all models from one folder in a single tap.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Button(
+                    enabled = !busyBackup,
+                    onClick = { folderLauncher.launch(null) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (busyBackup) "Working..." else "Import Models Folder (1-Tap)")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = !busyBackup,
+                        onClick = { exportBackupLauncher.launch("lili-backup.json") },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Export Backup") }
+                    OutlinedButton(
+                        enabled = !busyBackup,
+                        onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Restore Backup") }
+                }
+                if (backupNote.isNotEmpty()) {
+                    Text(backupNote, style = MaterialTheme.typography.bodySmall)
                 }
             }
         }

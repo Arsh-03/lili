@@ -222,3 +222,4 @@ Goal: Add Google AI Edge Eloquent's underlying runtime (`LiteRT-LM` + `gemma-4-E
 | 20 | Floating Always-On-Screen Bubble (Focus Mode) | [`docs/20-floating-focus-bubble.md`](docs/20-floating-focus-bubble.md) |
 | 21 | WhatsApp DP-Skip, Composer Paste Fallback & Group Chat Routing | [`docs/21-whatsapp-dp-composer-and-group-chat.md`](docs/21-whatsapp-dp-composer-and-group-chat.md) |
 | 22 | Offline Deep Brain via `LiteRT-LM` (`Gemma 4 E2B`) + Chat & Cleanup | [`docs/22-litert-lm-deep-brain-chat.md`](docs/22-litert-lm-deep-brain-chat.md) |
+| 23 | Real Signing Fix, Lag Elimination, Backup/Restore & 1-Tap Folder Import | [`docs/23-signing-fix-lag-and-backup.md`](docs/23-signing-fix-lag-and-backup.md) |

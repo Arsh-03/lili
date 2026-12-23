@@ -62,11 +62,15 @@ jobs:
           DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           if [ -n "$DEBUG_KEYSTORE_BASE64" ]; then
-            mkdir -p "$HOME/.android"
-            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$HOME/.android/debug.keystore"
-            ls -lh "$HOME/.android/debug.keystore"
-            echo "PASS: Restored persistent debug keystore (in-place updates enabled)."
+            mkdir -p "$GITHUB_WORKSPACE/.signing" "$HOME/.android"
+            printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 -d > "$GITHUB_WORKSPACE/.signing/debug.keystore"
+            cp "$GITHUB_WORKSPACE/.signing/debug.keystore" "$HOME/.android/debug.keystore"
+            ls -lh "$GITHUB_WORKSPACE/.signing/debug.keystore"
+            keytool -list -v -keystore "$GITHUB_WORKSPACE/.signing/debug.keystore" -storepass android -alias androiddebugkey | grep -E "Alias name:|SHA256:|Valid from:"
+            echo "KEYSTORE_ARG=-PdebugKeystorePath=$GITHUB_WORKSPACE/.signing/debug.keystore" >> "$GITHUB_ENV"
+            echo "PASS: Restored persistent debug keystore (explicit signingConfig enabled)."
           else
+            echo "KEYSTORE_ARG=" >> "$GITHUB_ENV"
             echo "WARN: DEBUG_KEYSTORE_BASE64 secret missing; falling back to ephemeral debug keystore."
           fi
 
@@ -74,12 +78,15 @@ jobs:
         run: gradle :app:testDebugUnitTest --stacktrace
 
       - name: Build arm64-v8a debug APK
-        run: gradle :app:assembleDebug -PversionCode=${{ github.run_number }} -PversionName="0.1.${{ github.run_number }}" --stacktrace
+        run: gradle :app:assembleDebug $KEYSTORE_ARG -PversionCode=${{ github.run_number }} -PversionName="0.1.${{ github.run_number }}" --stacktrace
 
-      - name: Audit final APK permissions with aapt
+      - name: Audit final APK permissions & signing cert
         run: |
           AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt"
+          APKSIGNER="$ANDROID_HOME/build-tools/35.0.0/apksigner"
           APK="app/build/outputs/apk/debug/app-debug.apk"
+          echo "=== APK Signing Certificate ==="
+          "$APKSIGNER" verify --print-certs "$APK" | grep -E "certificate DN:|SHA-256 digest:"
           echo "=== APK Permissions ==="
           "$AAPT" dump permissions "$APK"
           if "$AAPT" dump permissions "$APK" | grep -Eq "INTERNET|ACCESS_NETWORK_STATE|ACCESS_WIFI_STATE"; then

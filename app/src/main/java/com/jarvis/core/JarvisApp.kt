@@ -56,6 +56,9 @@ class JarvisApp : Application() {
     lateinit var speakerVerifier: com.jarvis.core.audio.SpeakerVerifierEngine
         private set
 
+    lateinit var voiceprintStore: com.jarvis.core.audio.VoiceprintStore
+        private set
+
     @Volatile
     var useWhisperWhenReady: Boolean = true
 
@@ -98,9 +101,10 @@ class JarvisApp : Application() {
             }
         )
         sileroVadEngine = com.jarvis.core.audio.SileroVadEngine(ModelPaths.vadDir(filesDir))
+        voiceprintStore = com.jarvis.core.audio.VoiceprintStore(kvBackend)
         speakerVerifier = com.jarvis.core.audio.SpeakerVerifierEngine(
             speakerDir = ModelPaths.speakerDir(filesDir),
-            store = com.jarvis.core.audio.VoiceprintStore(kvBackend)
+            store = voiceprintStore
         )
         mirageController = MirageController(this)
 
