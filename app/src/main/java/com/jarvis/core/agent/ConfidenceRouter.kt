@@ -108,7 +108,8 @@ class ConfidenceRouter(
             ToolRegistry.CLICK_NODE,
             ToolRegistry.CLICK_XY,
             ToolRegistry.INPUT_TEXT,
-            ToolRegistry.SCROLL_SCREEN
+            ToolRegistry.SCROLL_SCREEN,
+            ToolRegistry.CAPTURE_PHOTO
         )
 
         // Reversible actions that should run immediately without an annoying yes/no prompt.
@@ -117,7 +118,8 @@ class ConfidenceRouter(
             ToolRegistry.TOGGLE_SYSTEM,
             ToolRegistry.SCROLL_SCREEN,
             ToolRegistry.LAUNCH_APP,
-            ToolRegistry.INSPECT_CAMERA
+            ToolRegistry.INSPECT_CAMERA,
+            ToolRegistry.CAPTURE_PHOTO
         )
     }
 }

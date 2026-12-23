@@ -50,7 +50,9 @@ class AgentLoopController(
             // Fast zero-latency reflex path for obvious, reversible commands (skips Needle 3 + node dump).
             val reflexCall = FastCommandMatcher.match(normalized)
             if (reflexCall != null) {
-                val reflexResult = if (reflexCall.name == ToolRegistry.SCROLL_SCREEN) {
+                val reflexResult = if (reflexCall.name == ToolRegistry.SCROLL_SCREEN ||
+                    reflexCall.name == ToolRegistry.CAPTURE_PHOTO
+                ) {
                     val (activePkg, _) = getScreenSnapshot()
                     when (val decision = router.decide(RouterResponse(listOf(reflexCall), 1.0), activePkg)) {
                         is RouteDecision.BlockedByGuard -> {

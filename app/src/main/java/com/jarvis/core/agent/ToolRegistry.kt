@@ -14,13 +14,14 @@ object ToolRegistry {
     const val INPUT_TEXT = "input_text"
     const val SCROLL_SCREEN = "scroll_screen"
     const val INSPECT_CAMERA = "inspect_camera"
+    const val CAPTURE_PHOTO = "capture_photo"
     const val TOGGLE_SYSTEM = "toggle_system"
 
     private val COMPACT_SCHEMA_JSON = """
 [
   {
     "name": "launch_app",
-    "description": "Open or launch an installed phone app such as settings or camera.",
+    "description": "Open or launch an installed phone app such as WhatsApp, settings, or camera.",
     "triggers": ["\\b(open|launch|start)\\b"],
     "parameters": {
       "type": "object",
@@ -115,6 +116,15 @@ object ToolRegistry {
           "description": "what to look for or read in the camera view"
         }
       }
+    }
+  },
+  {
+    "name": "capture_photo",
+    "description": "Press the camera shutter button to take or click a photo.",
+    "triggers": ["\\b(take|click|capture|snap)\\s+(a\\s+)?(photo|picture|selfie)\\b"],
+    "parameters": {
+      "type": "object",
+      "properties": {}
     }
   },
   {

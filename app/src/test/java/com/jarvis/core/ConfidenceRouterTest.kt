@@ -66,14 +66,17 @@ class ConfidenceRouterTest {
         val scroll = ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"down"}""")
         val launch = ToolCall(ToolRegistry.LAUNCH_APP, """{"package_name":"settings"}""")
         val inspect = ToolCall(ToolRegistry.INSPECT_CAMERA, """{"query":"what is this"}""")
+        val capture = ToolCall(ToolRegistry.CAPTURE_PHOTO, "{}")
 
         assertTrue(router.decide(RouterResponse(listOf(toggle), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
         assertTrue(router.decide(RouterResponse(listOf(scroll), 0.50), "com.android.settings") is RouteDecision.AutoExecute)
         assertTrue(router.decide(RouterResponse(listOf(launch), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
         assertTrue(router.decide(RouterResponse(listOf(inspect), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
+        assertTrue(router.decide(RouterResponse(listOf(capture), 0.50), "com.android.camera") is RouteDecision.AutoExecute)
 
-        // Low-risk scroll is still blocked in sensitive packages.
+        // Low-risk scroll & capture are still blocked in sensitive packages.
         assertTrue(router.decide(RouterResponse(listOf(scroll), 0.50), "com.phonepe.app") is RouteDecision.BlockedByGuard)
+        assertTrue(router.decide(RouterResponse(listOf(capture), 0.50), "com.phonepe.app") is RouteDecision.BlockedByGuard)
 
         // Below confirmThreshold (<0.35), even low-risk calls still fall back.
         assertTrue(router.decide(RouterResponse(listOf(toggle), 0.20), "com.android.launcher") is RouteDecision.FallbackToLlm)

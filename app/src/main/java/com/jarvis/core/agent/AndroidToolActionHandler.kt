@@ -20,24 +20,50 @@ class AndroidToolActionHandler(
 ) : ToolActionHandler {
 
     override fun launchApp(packageName: String): ToolExecutionResult {
-        val intent = context.packageManager.getLaunchIntentForPackage(packageName)
+        val pm = context.packageManager
+        val directIntent = pm.getLaunchIntentForPackage(packageName)
             ?: resolveFallbackIntent(packageName)
-            ?: return ToolExecutionResult(
-                false,
-                ToolRegistry.LAUNCH_APP,
-                "No launchable app found for '$packageName'."
-            )
+        var resolvedLabel = packageName
+        val intent = if (directIntent != null) {
+            directIntent
+        } else {
+            val installed = queryLaunchableApps()
+            val match = AppLaunchMatcher.findBestMatch(packageName, installed)
+                ?: return ToolExecutionResult(
+                    false,
+                    ToolRegistry.LAUNCH_APP,
+                    "No launchable app found for '$packageName'."
+                )
+            resolvedLabel = match.label
+            pm.getLaunchIntentForPackage(match.packageName)
+                ?: return ToolExecutionResult(
+                    false,
+                    ToolRegistry.LAUNCH_APP,
+                    "Could not open '${match.label}' (${match.packageName})."
+                )
+        }
 
         return try {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
-            ToolExecutionResult(true, ToolRegistry.LAUNCH_APP, "Opened $packageName.")
+            ToolExecutionResult(true, ToolRegistry.LAUNCH_APP, "Opened $resolvedLabel.")
         } catch (t: Throwable) {
             ToolExecutionResult(
                 false,
                 ToolRegistry.LAUNCH_APP,
-                "Failed to open $packageName: ${t.message}"
+                "Failed to open $resolvedLabel: ${t.message}"
             )
+        }
+    }
+
+    private fun queryLaunchableApps(): List<LaunchableApp> {
+        val pm = context.packageManager
+        val mainIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val activities = pm.queryIntentActivities(mainIntent, 0)
+        return activities.mapNotNull { info ->
+            val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+            val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifEmpty { pkg }
+            LaunchableApp(label = label, packageName = pkg)
         }
     }
 
@@ -106,6 +132,25 @@ class AndroidToolActionHandler(
             false,
             ToolRegistry.INSPECT_CAMERA,
             "Mirage camera hook is not wired yet (queued for Vision feature)."
+        )
+    }
+
+    override fun capturePhoto(): ToolExecutionResult {
+        val svc = JarvisAccessibilityService.instance
+            ?: return a11yNotConnected(ToolRegistry.CAPTURE_PHOTO)
+        val pkg = svc.getCurrentPackage()
+        if (PackageGuard.isBlocked(pkg)) {
+            return blockedResult(ToolRegistry.CAPTURE_PHOTO, pkg)
+        }
+        val ok = svc.clickShutterButton()
+        return ToolExecutionResult(
+            ok,
+            ToolRegistry.CAPTURE_PHOTO,
+            if (ok) {
+                "Clicked camera shutter."
+            } else {
+                "No camera shutter button found on screen. Open the Camera app first."
+            }
         )
     }
 

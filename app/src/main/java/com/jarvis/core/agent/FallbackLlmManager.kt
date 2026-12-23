@@ -122,12 +122,17 @@ class FallbackLlmManager(
             )
             val ok = runtime.load(safeConfig)
             if (!ok) {
+                val missing = !File(safeConfig.modelPath).exists()
                 _state.value = FallbackState(
                     isLoaded = false,
                     modelPath = safeConfig.modelPath,
-                    lastStatus = "LOAD_FAILED_OR_MISSING"
+                    lastStatus = if (missing) "NOT_IMPORTED" else "LOAD_FAILED"
                 )
-                return@withLock """{"ok":false,"error_code":"FALLBACK_LOAD_FAILED","message":"Could not load fallback model at ${safeConfig.modelPath}."}"""
+                return@withLock if (missing) {
+                    """{"ok":false,"error_code":"NO_FALLBACK_MODEL","message":"No fallback LLM imported yet. Try a simpler command or import a .cact fallback model in Deep Brain."}"""
+                } else {
+                    """{"ok":false,"error_code":"FALLBACK_LOAD_FAILED","message":"Could not load fallback model at ${safeConfig.modelPath}."}"""
+                }
             }
             loaded = true
             _state.value = FallbackState(

@@ -78,6 +78,13 @@ object FastCommandMatcher {
 
             "open camera", "launch camera" ->
                 return ToolCall(ToolRegistry.LAUNCH_APP, """{"package_name":"camera"}""")
+
+            "click a photo", "click photo", "take a photo", "take photo",
+            "take a picture", "take picture", "click a picture", "click picture",
+            "capture photo", "capture a photo", "capture picture", "capture",
+            "snap a photo", "snap photo", "take a selfie", "take selfie",
+            "photo khicho", "photo lo", "pic lo" ->
+                return ToolCall(ToolRegistry.CAPTURE_PHOTO, "{}")
         }
 
         // Camera inspect reflex phrases emitted by DialectNormalizer
@@ -85,6 +92,26 @@ object FastCommandMatcher {
             val query = cmd.removePrefix("inspect camera").trim()
                 .ifEmpty { "Describe objects and visible text." }
             return ToolCall(ToolRegistry.INSPECT_CAMERA, MiniJson.stringify(mapOf("query" to query)))
+        }
+
+        // Generic single-app launch reflex ("open whatsapp", "launch youtube", "open play store")
+        val launchMatch = LAUNCH_APP_REGEX.matchEntire(cmd)
+        if (launchMatch != null) {
+            val rawTarget = launchMatch.groupValues[1].trim()
+                .removePrefix("my ")
+                .removeSuffix(" app")
+                .trim()
+            val words = rawTarget.split(" ").filter { it.isNotEmpty() }
+            val hasCompoundOrUiStop = words.isEmpty() ||
+                words.size > 3 ||
+                words.any { it in LAUNCH_STOP_WORDS } ||
+                rawTarget in LAUNCH_EXCLUDED_TARGETS
+            if (!hasCompoundOrUiStop && APP_NAME_REGEX.matches(rawTarget)) {
+                return ToolCall(
+                    ToolRegistry.LAUNCH_APP,
+                    MiniJson.stringify(mapOf("package_name" to rawTarget))
+                )
+            }
         }
 
         return null
@@ -97,4 +124,11 @@ object FastCommandMatcher {
         Regex("^(?:(?:hey|hi|ok|okay)\\s+)?(?:lili\\s+)?(?:(?:please|can you|could you|would you)\\s+)*")
     private val TRAILING_PLEASE_REGEX = Regex("\\s+please$")
     private val ARTICLE_THE_REGEX = Regex("\\bthe\\b")
+    private val LAUNCH_APP_REGEX = Regex("^(?:open|launch|start)\\s+(.+)$")
+    private val APP_NAME_REGEX = Regex("^[a-z0-9][a-z0-9 +&.]{0,30}$")
+    private val LAUNCH_STOP_WORDS = setOf("and", "then", "with", "for", "in", "to", "on", "from", "of")
+    private val LAUNCH_EXCLUDED_TARGETS = setOf(
+        "it", "this", "that", "up", "down", "menu", "link", "tab", "page",
+        "window", "drawer", "notifications", "keyboard"
+    )
 }

@@ -164,6 +164,66 @@ class JarvisAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
+    fun clickShutterButton(): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (PackageGuard.isBlocked(pkg)) return false
+
+        val metrics = resources.displayMetrics
+        val width = metrics.widthPixels.toFloat().coerceAtLeast(1f)
+        val height = metrics.heightPixels.toFloat().coerceAtLeast(1f)
+        val isCameraPkg = pkg.lowercase().contains("camera")
+
+        val candidates = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+        val fallbackBottomCenter = mutableListOf<Pair<Int, AccessibilityNodeInfo>>()
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 40) return
+            if (node.isClickable && node.isEnabled && node.isVisibleToUser) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val label = listOf(
+                    node.contentDescription?.toString().orEmpty(),
+                    node.text?.toString().orEmpty(),
+                    node.viewIdResourceName?.substringAfterLast('/').orEmpty()
+                ).joinToString(" ").lowercase().trim()
+
+                val isExcluded = SHUTTER_EXCLUDE_TERMS.any { label.contains(it) }
+                if (!isExcluded) {
+                    var score = 0
+                    when {
+                        label.contains("shutter") -> score = 100
+                        label.contains("take photo") || label.contains("take picture") ||
+                            label.contains("take a photo") || label.contains("click photo") -> score = 95
+                        label.contains("capture photo") || label.contains("capture picture") -> score = 90
+                        label.contains("capture") -> score = 70
+                    }
+                    if (score > 0) {
+                        val cyNorm = rect.exactCenterY() / height
+                        if (cyNorm in 0.55f..0.96f) score += 15
+                        candidates.add(score to node)
+                    } else if (isCameraPkg) {
+                        val cxNorm = rect.exactCenterX() / width
+                        val cyNorm = rect.exactCenterY() / height
+                        val size = minOf(rect.width(), rect.height())
+                        if (cxNorm in 0.35f..0.65f && cyNorm in 0.68f..0.93f && size > 60) {
+                            fallbackBottomCenter.add(size to node)
+                        }
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+
+        walk(root, 0)
+        val best = candidates.maxByOrNull { it.first }?.second
+            ?: fallbackBottomCenter.maxByOrNull { it.first }?.second
+            ?: return false
+        return best.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+    }
+
     private fun collectNodes(
         node: AccessibilityNodeInfo?,
         outRaw: MutableList<RawUiNode>,
@@ -172,7 +232,9 @@ class JarvisAccessibilityService : AccessibilityService() {
         if (node == null || outRaw.size >= 250) return
         val rect = Rect()
         node.getBoundsInScreen(rect)
-        val label = (node.text?.toString() ?: node.contentDescription?.toString() ?: "").trim()
+        val text = node.text?.toString()?.trim().orEmpty()
+        val desc = node.contentDescription?.toString()?.trim().orEmpty()
+        val label = text.ifEmpty { desc }
         val role = node.className?.toString()?.substringAfterLast('.')?.lowercase().orEmpty()
         val interactive = node.isClickable || node.isEditable || node.isScrollable || node.isCheckable
 
@@ -193,6 +255,12 @@ class JarvisAccessibilityService : AccessibilityService() {
             collectNodes(node.getChild(i), outRaw, outInfos)
         }
     }
+
+    private val SHUTTER_EXCLUDE_TERMS = setOf(
+        "video", "mode", "switch", "flip", "settings", "flash", "timer",
+        "gallery", "thumbnail", "preview", "pause", "close", "back", "cancel",
+        "delete", "edit", "share", "zoom", "filter", "beauty", "hdr"
+    )
 
     private fun clearNodeMap() {
         synchronized(nodeLock) {

@@ -17,6 +17,8 @@ interface ToolActionHandler {
     fun inputText(id: Int, text: String): ToolExecutionResult
     fun scrollScreen(direction: String): ToolExecutionResult
     fun inspectCamera(query: String): ToolExecutionResult
+    fun capturePhoto(): ToolExecutionResult =
+        ToolExecutionResult(false, ToolRegistry.CAPTURE_PHOTO, "Camera shutter is not supported.")
     fun toggleSystem(setting: String, state: String): ToolExecutionResult
 }
 
@@ -83,6 +85,8 @@ class ToolExecutor(
                     .ifEmpty { "Describe objects and visible text." }
                 handler.inspectCamera(query)
             }
+
+            ToolRegistry.CAPTURE_PHOTO -> handler.capturePhoto()
 
             ToolRegistry.TOGGLE_SYSTEM -> {
                 val setting = args.readString("setting")?.trim()?.lowercase()

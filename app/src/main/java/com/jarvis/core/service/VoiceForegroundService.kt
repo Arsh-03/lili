@@ -276,7 +276,10 @@ class VoiceForegroundService : Service() {
 
     private fun isNoiseHallucination(text: String): Boolean {
         val t = text.trim()
-        if (t.length <= 2) return true
+        if (t.isEmpty()) return true
+        if (t.length <= 2) {
+            return !(DialectNormalizer.isAffirmative(t) || DialectNormalizer.isNegative(t))
+        }
         if ((t.startsWith("(") && t.endsWith(")")) || (t.startsWith("[") && t.endsWith("]"))) {
             return true
         }

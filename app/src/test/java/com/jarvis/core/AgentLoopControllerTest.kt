@@ -23,6 +23,7 @@ class AgentLoopControllerTest {
         override fun inputText(id: Int, text: String) = record(ToolRegistry.INPUT_TEXT, "$id:$text")
         override fun scrollScreen(direction: String) = record(ToolRegistry.SCROLL_SCREEN, direction)
         override fun inspectCamera(query: String) = record(ToolRegistry.INSPECT_CAMERA, query)
+        override fun capturePhoto() = record(ToolRegistry.CAPTURE_PHOTO, "shutter")
         override fun toggleSystem(setting: String, state: String) = record(ToolRegistry.TOGGLE_SYSTEM, "$setting=$state")
 
         private fun record(tool: String, arg: String): ToolExecutionResult {
@@ -93,6 +94,30 @@ class AgentLoopControllerTest {
         val blocked = controller.processCommand("scroll down")
         assertTrue(blocked.lastDecision.startsWith("BLOCKED"))
         assertTrue(handler.executed.isEmpty())
+    }
+
+    @Test
+    fun reflexOpenAppAndCapturePhotoWorkAndGuardBlocksCapture() {
+        val handler = FakeHandler()
+        var currentPkg = "com.android.camera"
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { _, _, _ -> error("Model must not be called for reflex app/shutter") },
+            getScreenSnapshot = { currentPkg to "[]" }
+        )
+
+        val openState = controller.processCommand("Open WhatsApp")
+        assertEquals("REFLEX_EXECUTE (1.00)", openState.lastDecision)
+
+        val photoState = controller.processCommand("Click a photo")
+        assertEquals("REFLEX_EXECUTE (1.00)", photoState.lastDecision)
+
+        currentPkg = "com.phonepe.app"
+        val blocked = controller.processCommand("take a photo")
+        assertTrue(blocked.lastDecision.startsWith("BLOCKED"))
+        assertEquals(listOf("launch_app(whatsapp)", "capture_photo(shutter)"), handler.executed)
     }
 
     @Test

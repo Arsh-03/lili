@@ -81,6 +81,22 @@ class FastCommandMatcherTest {
         assertNotNull(inspect)
         assertEquals(ToolRegistry.INSPECT_CAMERA, inspect!!.name)
         assertTrue(inspect.argsJson.contains("identify this object"))
+
+        val whatsapp = FastCommandMatcher.match("Open WhatsApp")
+        assertNotNull(whatsapp)
+        assertEquals(ToolRegistry.LAUNCH_APP, whatsapp!!.name)
+        assertEquals("""{"package_name":"whatsapp"}""", whatsapp.argsJson)
+
+        val playStore = FastCommandMatcher.match("Please open the Play Store app.")
+        assertNotNull(playStore)
+        assertEquals(ToolRegistry.LAUNCH_APP, playStore!!.name)
+        assertEquals("""{"package_name":"play store"}""", playStore.argsJson)
+
+        for (shutterPhrase in listOf("Click a photo", "take a photo", "capture photo", "photo khicho")) {
+            val shutter = FastCommandMatcher.match(shutterPhrase)
+            assertNotNull("Expected shutter match for '$shutterPhrase'", shutter)
+            assertEquals(ToolRegistry.CAPTURE_PHOTO, shutter!!.name)
+        }
     }
 
     @Test
@@ -93,7 +109,10 @@ class FastCommandMatcherTest {
             "please do not turn on do not disturb",
             "never scroll down",
             "not wifi on",
-            "open whatsapp",
+            "don't open whatsapp",
+            "open settings and turn on wifi",
+            "open menu",
+            "open it",
             "click pay",
             "type hello world",
             "what is the weather today"

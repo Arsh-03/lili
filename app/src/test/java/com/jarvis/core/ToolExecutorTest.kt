@@ -44,6 +44,11 @@ class ToolExecutorTest {
             return ToolExecutionResult(true, ToolRegistry.INSPECT_CAMERA, "inspected")
         }
 
+        override fun capturePhoto(): ToolExecutionResult {
+            calls.add("capture_photo")
+            return ToolExecutionResult(true, ToolRegistry.CAPTURE_PHOTO, "captured")
+        }
+
         override fun toggleSystem(setting: String, state: String): ToolExecutionResult {
             calls.add("toggle_system:$setting=$state")
             return ToolExecutionResult(true, ToolRegistry.TOGGLE_SYSTEM, "toggled")
@@ -61,6 +66,7 @@ class ToolExecutorTest {
         assertTrue(executor.execute(ToolCall(ToolRegistry.INPUT_TEXT, """{"id":2,"text":"hello"}""")).ok)
         assertTrue(executor.execute(ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"UP"}""")).ok)
         assertTrue(executor.execute(ToolCall(ToolRegistry.INSPECT_CAMERA, """{"query":"what is this"}""")).ok)
+        assertTrue(executor.execute(ToolCall(ToolRegistry.CAPTURE_PHOTO, "{}")).ok)
         assertTrue(executor.execute(ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"flashlight","state":"on"}""")).ok)
 
         assertEquals(
@@ -71,6 +77,7 @@ class ToolExecutorTest {
                 "input_text:2=hello",
                 "scroll_screen:up",
                 "inspect_camera:what is this",
+                "capture_photo",
                 "toggle_system:flashlight=on"
             ),
             handler.calls
