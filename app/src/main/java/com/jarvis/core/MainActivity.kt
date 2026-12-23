@@ -377,6 +377,12 @@ private fun DiagnosticsScreen(
                 if (agentState.lastActionResult.isNotEmpty()) {
                     Text("Result: ${agentState.lastActionResult}", style = MaterialTheme.typography.bodySmall)
                 }
+                if (agentState.lastRouteRaw.isNotEmpty()) {
+                    Text(
+                        "Raw Needle: ${agentState.lastRouteRaw.take(220)}",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
                 val prompt = agentState.pendingPrompt
                 if (prompt != null) {
                     Text("Confirm: $prompt", fontWeight = FontWeight.Medium)

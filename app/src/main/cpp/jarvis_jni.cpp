@@ -114,6 +114,11 @@ bool load_cact_file_mmap(const std::string& path, std::string& err_out) {
     }
     return true;
 }
+
+bool is_buffer_too_small(const char* err) {
+    if (!err) return false;
+    return std::strstr(err, "too small") != nullptr || std::strstr(err, "buffer") != nullptr;
+}
 #endif
 } // namespace
 
@@ -291,24 +296,35 @@ Java_com_jarvis_core_native_NativeBridge_transcribeAudio(
     }
     env->ReleaseShortArrayElements(pcm_samples, pcm, JNI_ABORT);
 
-    char out[4096];
-    std::memset(out, 0, sizeof(out));
-    const int rc = cactus_transcribe(
+    std::vector<char> out(65536, 0);
+    int rc = cactus_transcribe(
         pcm_float.data(),
         static_cast<int>(n),
         "en",
         nullptr,
         0,
-        out,
-        static_cast<int>(sizeof(out))
+        out.data(),
+        static_cast<int>(out.size())
     );
+    if (rc < 0 && is_buffer_too_small(cactus_last_error())) {
+        out.assign(262144, 0);
+        rc = cactus_transcribe(
+            pcm_float.data(),
+            static_cast<int>(n),
+            "en",
+            nullptr,
+            0,
+            out.data(),
+            static_cast<int>(out.size())
+        );
+    }
     if (rc < 0) {
         const char* last = cactus_last_error();
         return env->NewStringUTF(
             error_json("TRANSCRIBE_FAILED", last ? last : "cactus_transcribe failed.").c_str()
         );
     }
-    return env->NewStringUTF(out);
+    return env->NewStringUTF(out.data());
 #endif
 }
 
@@ -357,25 +373,40 @@ Java_com_jarvis_core_native_NativeBridge_analyzeFrame(
     env->ReleaseByteArrayElements(rgba_bytes, rgba, JNI_ABORT);
 
     const std::string query = jstring_to_std(env, query_j);
-    char out[4096];
-    std::memset(out, 0, sizeof(out));
-    const int rc = cactus_describe(
+    // cactus_describe() expects a JSON options object (or nullptr for default description/objects/text).
+    const char* options_ptr = (!query.empty() && query[0] == '{') ? query.c_str() : nullptr;
+
+    std::vector<char> out(65536, 0);
+    int rc = cactus_describe(
         rgb.data(),
         static_cast<int>(width),
         static_cast<int>(height),
-        query.empty() ? nullptr : query.c_str(),
+        options_ptr,
         "en",
         nullptr,
-        out,
-        static_cast<int>(sizeof(out))
+        out.data(),
+        static_cast<int>(out.size())
     );
+    if (rc < 0 && is_buffer_too_small(cactus_last_error())) {
+        out.assign(262144, 0);
+        rc = cactus_describe(
+            rgb.data(),
+            static_cast<int>(width),
+            static_cast<int>(height),
+            options_ptr,
+            "en",
+            nullptr,
+            out.data(),
+            static_cast<int>(out.size())
+        );
+    }
     if (rc < 0) {
         const char* last = cactus_last_error();
         return env->NewStringUTF(
             error_json("VISION_FAILED", last ? last : "cactus_describe failed.").c_str()
         );
     }
-    return env->NewStringUTF(out);
+    return env->NewStringUTF(out.data());
 #endif
 }
 
@@ -405,29 +436,45 @@ Java_com_jarvis_core_native_NativeBridge_routeCommand(
     const std::string screen_json = jstring_to_std(env, screen_json_j);
     const std::string tools_json = jstring_to_std(env, tools_json_j);
 
-    const std::string system_prompt =
-        "You are Lili, an offline Android agent. Current screen nodes: " + screen_json;
+    // Needle 3 system turn expects environment facts (not prose instructions).
+    const std::string system_facts = "device: phone; screen_nodes: " + screen_json;
 
-    cactus_init(system_prompt.c_str(), tools_json.c_str(), nullptr);
+    const int init_rc = cactus_init(system_facts.c_str(), tools_json.c_str(), nullptr);
+    if (init_rc < 0) {
+        const char* last = cactus_last_error();
+        return env->NewStringUTF(
+            error_json("INIT_FAILED", last ? last : "cactus_init failed for Needle 3.").c_str()
+        );
+    }
     g_needle_initialized = true;
 
-    char out[4096];
-    std::memset(out, 0, sizeof(out));
-    const int rc = cactus_complete(
+    std::vector<char> out(65536, 0);
+    int rc = cactus_complete(
         transcript.c_str(),
         nullptr,
         0,
         256,
-        out,
-        static_cast<int>(sizeof(out))
+        out.data(),
+        static_cast<int>(out.size())
     );
+    if (rc < 0 && is_buffer_too_small(cactus_last_error())) {
+        out.assign(262144, 0);
+        rc = cactus_complete(
+            transcript.c_str(),
+            nullptr,
+            0,
+            256,
+            out.data(),
+            static_cast<int>(out.size())
+        );
+    }
     if (rc < 0) {
         const char* last = cactus_last_error();
         return env->NewStringUTF(
             error_json("ROUTE_FAILED", last ? last : "cactus_complete failed.").c_str()
         );
     }
-    return env->NewStringUTF(out);
+    return env->NewStringUTF(out.data());
 #endif
 }
 
@@ -482,16 +529,25 @@ Java_com_jarvis_core_native_NativeBridge_generateFallback(
         );
     }
     const std::string prompt = jstring_to_std(env, prompt_j);
-    cactus_init("You are Lili, an offline helpful assistant.", nullptr, nullptr);
-    char out[4096];
-    std::memset(out, 0, sizeof(out));
+    const int init_rc = cactus_init("device: phone", nullptr, nullptr);
+    if (init_rc < 0) {
+        const char* last = cactus_last_error();
+        return env->NewStringUTF(
+            error_json("FALLBACK_INIT_FAILED", last ? last : "cactus_init failed.").c_str()
+        );
+    }
+    std::vector<char> out(65536, 0);
     const int capped = (max_tokens > 0 && max_tokens <= 512) ? max_tokens : 256;
-    const int rc = cactus_complete(prompt.c_str(), nullptr, 0, capped, out, static_cast<int>(sizeof(out)));
+    int rc = cactus_complete(prompt.c_str(), nullptr, 0, capped, out.data(), static_cast<int>(out.size()));
+    if (rc < 0 && is_buffer_too_small(cactus_last_error())) {
+        out.assign(262144, 0);
+        rc = cactus_complete(prompt.c_str(), nullptr, 0, capped, out.data(), static_cast<int>(out.size()));
+    }
     if (rc < 0) {
         const char* last = cactus_last_error();
         return env->NewStringUTF(error_json("FALLBACK_FAILED", last ? last : "cactus_complete failed.").c_str());
     }
-    return env->NewStringUTF(out);
+    return env->NewStringUTF(out.data());
 #endif
 }
 

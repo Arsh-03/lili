@@ -143,4 +143,12 @@ class AgentLoopControllerTest {
         val errState = controller.processCommand("explain quantum physics")
         assertEquals("LOW_MEMORY_HEADROOM: Insufficient RAM", errState.lastActionResult)
     }
+
+    @Test
+    fun dialectHandlesTorchAndHinglishVariants() {
+        val normalizer = DialectNormalizer()
+        assertEquals("turn on flashlight", normalizer.normalize("torch on").normalized)
+        assertEquals("turn on flashlight", normalizer.normalize("torch on krr").normalized)
+        assertEquals("turn off flashlight", normalizer.normalize("torch off").normalized)
+    }
 }
