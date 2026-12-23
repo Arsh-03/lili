@@ -288,6 +288,8 @@ private fun DiagnosticsScreen(
     var whisperLabel by remember { mutableStateOf(whisperEngine.activeModelLabel()) }
     var useWhisper by remember { mutableStateOf(initialUseWhisper) }
     var whisperMode by remember { mutableStateOf(whisperEngine.mode) }
+    var whisperPolicy by remember { mutableStateOf(whisperEngine.policy) }
+    var whisperTierSummary by remember { mutableStateOf(whisperEngine.availableTierSummary()) }
     var sileroPresent by remember { mutableStateOf(VoiceForegroundService.sileroVadEngine?.isModelPresent() == true) }
     var speakerModelName by remember { mutableStateOf(VoiceForegroundService.speakerVerifier?.activeModelName() ?: "none") }
     var speakerStored by remember { mutableStateOf(VoiceForegroundService.speakerVerifier?.stored()) }
@@ -312,6 +314,7 @@ private fun DiagnosticsScreen(
         ttsMissing = ttsMissingProvider()
         whisperStatus = whisperEngine.checkAvailability().name
         whisperLabel = whisperEngine.activeModelLabel()
+        whisperTierSummary = whisperEngine.availableTierSummary()
         VoiceForegroundService.sileroVadEngine?.onModelImported()
         sileroPresent = VoiceForegroundService.sileroVadEngine?.isModelPresent() == true
         VoiceForegroundService.speakerVerifier?.onModelImported()
@@ -471,6 +474,20 @@ private fun DiagnosticsScreen(
                         onSetWhisperMode(WhisperMode.AUTO_TRANSLATE)
                     }) { Text(if (whisperMode == WhisperMode.AUTO_TRANSLATE) "Auto→EN ✓" else "Auto→EN") }
                     OutlinedButton(onClick = onUnloadWhisper) { Text("Unload") }
+                }
+                Text(
+                    "Whisper Tiers: $whisperTierSummary | Active: ${whisperEngine.activeTier?.label ?: whisperLabel} (${whisperEngine.lastSwitchReason})",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (tierPolicy in com.jarvis.core.audio.WhisperTierPolicy.entries) {
+                        OutlinedButton(onClick = {
+                            whisperPolicy = tierPolicy
+                            whisperEngine.policy = tierPolicy
+                        }) {
+                            Text(if (whisperPolicy == tierPolicy) "${tierPolicy.label} ✓" else tierPolicy.label)
+                        }
+                    }
                 }
             }
         }

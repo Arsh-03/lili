@@ -26,7 +26,8 @@ enum class WhisperMode(val label: String, val language: String, val task: String
  */
 class WhisperSttEngine(
     private val context: Context,
-    private val modelDir: File = ModelPaths.whisperDir(context.filesDir)
+    private val modelDir: File = ModelPaths.whisperDir(context.filesDir),
+    private val availableMemoryProvider: (() -> Pair<Long, Boolean>)? = null
 ) {
     private val lock = Any()
 
@@ -40,6 +41,17 @@ class WhisperSttEngine(
     @Volatile
     var mode: WhisperMode = WhisperMode.ENGLISH
 
+    @Volatile
+    var policy: WhisperTierPolicy = WhisperTierPolicy.AUTO
+
+    @Volatile
+    var activeTier: WhisperTier? = null
+        private set
+
+    @Volatile
+    var lastSwitchReason: String = "idle"
+        private set
+
     private var recognizerInstance: Any? = null
     private var loadedSignature: String = ""
 
@@ -47,7 +59,19 @@ class WhisperSttEngine(
 
     fun getModelDir(): File = modelDir
 
-    fun activeModelLabel(): String = ModelPaths.resolveWhisperFiles(modelDir).modelLabel
+    fun activeModelLabel(): String {
+        val tiers = ModelPaths.resolveAvailableWhisperTiers(modelDir)
+        val tierKey = activeTier?.key
+        val resolved = if (tierKey != null) tiers[tierKey] else null
+        return (resolved ?: tiers["small"] ?: tiers["base"] ?: ModelPaths.resolveWhisperFiles(modelDir)).modelLabel
+    }
+
+    fun availableTierSummary(): String {
+        val tiers = ModelPaths.resolveAvailableWhisperTiers(modelDir)
+        val baseTag = if (tiers.containsKey("base")) "base ✓" else "base —"
+        val smallTag = if (tiers.containsKey("small")) "small ✓" else "small —"
+        return "$baseTag | $smallTag"
+    }
 
     fun isLoaded(): Boolean = synchronized(lock) { recognizerInstance != null }
 
@@ -62,8 +86,8 @@ class WhisperSttEngine(
         }
         if (!sherpaPresent) return SttAvailability.MISSING_SHERPA_AAR
 
-        val resolved = ModelPaths.resolveWhisperFiles(modelDir)
-        return if (resolved.isReady) {
+        val tiers = ModelPaths.resolveAvailableWhisperTiers(modelDir)
+        return if (tiers.isNotEmpty()) {
             SttAvailability.READY
         } else {
             SttAvailability.MISSING_WHISPER_MODEL_FILES
@@ -72,7 +96,8 @@ class WhisperSttEngine(
 
     /**
      * Transcribes 16 kHz mono PCM-16 audio locally using sherpa-onnx Whisper.
-     * Returns null when unavailable or init fails so VoiceForegroundService can fall back to Whistle.
+     * Automatically selects `small` vs `base` based on live RAM headroom (keeping only one
+     * model loaded at a time) and returns null to fall back cleanly to Whistle under critical RAM.
      */
     fun transcribe(pcmSamples: ShortArray, sampleRate: Int): String? {
         if (pcmSamples.isEmpty() || sampleRate != 16_000) return null
@@ -88,11 +113,28 @@ class WhisperSttEngine(
             }
 
             return try {
-                val resolved = ModelPaths.resolveWhisperFiles(modelDir)
+                val tiers = ModelPaths.resolveAvailableWhisperTiers(modelDir)
+                val (availMb, lowMem) = availableMemoryProvider?.invoke()
+                    ?: (WhisperTierSelector.PROMOTE_SMALL_MIN_MB to false)
+                val selection = WhisperTierSelector.select(
+                    policy = policy,
+                    currentTier = activeTier,
+                    hasBase = tiers.containsKey("base"),
+                    hasSmall = tiers.containsKey("small"),
+                    availableSystemMb = availMb,
+                    isLowMemory = lowMem
+                )
+                lastSwitchReason = selection.reason
+                val chosenTier = selection.tier ?: run {
+                    // Critical RAM pressure: release Whisper and let VoiceForegroundService use Whistle.
+                    releaseLocked()
+                    return null
+                }
+                val resolved = tiers[chosenTier.key] ?: return null
                 val targetMode = mode
                 val signature = "${resolved.encoderFile!!.absolutePath}|${targetMode.name}"
 
-                // Recreate recognizer only if model files or EN/Auto→EN mode changed.
+                // Recreate recognizer only if selected tier/model files or EN/Auto→EN mode changed.
                 if (recognizerInstance != null && loadedSignature != signature) {
                     releaseLocked()
                 }
@@ -100,6 +142,7 @@ class WhisperSttEngine(
                     recognizerInstance = it
                     loadedSignature = signature
                 }
+                activeTier = chosenTier
 
                 val floatSamples = FloatArray(pcmSamples.size) { i ->
                     pcmSamples[i].toFloat() * INV_32768

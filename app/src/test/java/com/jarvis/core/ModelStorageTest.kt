@@ -141,6 +141,32 @@ class ModelStorageTest {
         assertTrue(warned.message.contains("unextracted archive"))
     }
 
+    @Test
+    fun keepsBaseAndSmallWhisperTiersSideBySide() = withTempDir { filesDir ->
+        val baseZip = buildZip(
+            mapOf(
+                "sherpa-onnx-whisper-base/base-encoder.int8.onnx" to byteArrayOf(1, 2),
+                "sherpa-onnx-whisper-base/base-decoder.int8.onnx" to byteArrayOf(3, 4),
+                "sherpa-onnx-whisper-base/base-tokens.txt" to byteArrayOf(5)
+            )
+        )
+        val smallZip = buildZip(
+            mapOf(
+                "sherpa-onnx-whisper-small/small-encoder.int8.onnx" to byteArrayOf(6, 7),
+                "sherpa-onnx-whisper-small/small-decoder.int8.onnx" to byteArrayOf(8, 9),
+                "sherpa-onnx-whisper-small/small-tokens.txt" to byteArrayOf(10)
+            )
+        )
+        assertTrue(ModelImporter.importFromStream(filesDir, "whisper-base.zip", ByteArrayInputStream(baseZip)).ok)
+        assertTrue(ModelImporter.importFromStream(filesDir, "whisper-small.zip", ByteArrayInputStream(smallZip)).ok)
+
+        val tiers = ModelPaths.resolveAvailableWhisperTiers(ModelPaths.whisperDir(filesDir))
+        assertTrue(tiers.containsKey("base"))
+        assertTrue(tiers.containsKey("small"))
+        assertEquals("base", tiers["base"]?.modelLabel)
+        assertEquals("small", tiers["small"]?.modelLabel)
+    }
+
     private fun buildZip(entries: Map<String, ByteArray>): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->

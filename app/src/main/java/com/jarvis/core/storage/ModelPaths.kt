@@ -125,9 +125,56 @@ object ModelPaths {
 
     /**
      * Resolves sherpa-onnx Whisper files inside [whisperDir], preferring int8 quantized weights.
+     * Supports both flat legacy `whisper/` layout and tiered `whisper/base/` + `whisper/small/`.
      */
     fun resolveWhisperFiles(whisperDir: File): WhisperResolvedFiles {
-        val files = whisperDir.listFiles()?.filter { it.isFile && it.length() > 0L }.orEmpty()
+        val flat = resolveWhisperFilesInSingleDir(whisperDir)
+        if (flat.isReady) return flat
+        val small = resolveWhisperFilesInSingleDir(whisperTierDir(whisperDir, "small"))
+        if (small.isReady) return small
+        val base = resolveWhisperFilesInSingleDir(whisperTierDir(whisperDir, "base"))
+        if (base.isReady) return base
+        return flat
+    }
+
+    fun whisperTierDir(whisperRoot: File, tier: String): File = File(whisperRoot, tier)
+
+    fun classifyWhisperTier(nameOrLabel: String): String {
+        val lower = nameOrLabel.trim().lowercase()
+        return if (
+            lower.contains("small") ||
+            lower.contains("medium") ||
+            lower.contains("large") ||
+            lower.contains("turbo")
+        ) {
+            "small"
+        } else {
+            "base"
+        }
+    }
+
+    fun resolveWhisperFilesForTier(whisperRoot: File, tier: String): WhisperResolvedFiles {
+        val tiered = resolveWhisperFilesInSingleDir(whisperTierDir(whisperRoot, tier))
+        if (tiered.isReady) return tiered
+        // Backwards compatibility with existing flat `files/models/whisper/` imports.
+        val flat = resolveWhisperFilesInSingleDir(whisperRoot)
+        if (flat.isReady && classifyWhisperTier(flat.modelLabel) == tier) {
+            return flat
+        }
+        return WhisperResolvedFiles(null, null, null)
+    }
+
+    fun resolveAvailableWhisperTiers(whisperRoot: File): Map<String, WhisperResolvedFiles> {
+        val result = LinkedHashMap<String, WhisperResolvedFiles>()
+        for (tier in listOf("base", "small")) {
+            val resolved = resolveWhisperFilesForTier(whisperRoot, tier)
+            if (resolved.isReady) result[tier] = resolved
+        }
+        return result
+    }
+
+    private fun resolveWhisperFilesInSingleDir(dir: File): WhisperResolvedFiles {
+        val files = dir.listFiles()?.filter { it.isFile && it.length() > 0L }.orEmpty()
         val encoder = files.firstOrNull { it.name.lowercase().endsWith("-encoder.int8.onnx") }
             ?: files.firstOrNull { it.name.lowercase().endsWith("-encoder.onnx") }
         val decoder = files.firstOrNull { it.name.lowercase().endsWith("-decoder.int8.onnx") }

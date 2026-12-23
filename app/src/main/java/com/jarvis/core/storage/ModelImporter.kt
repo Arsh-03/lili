@@ -45,10 +45,12 @@ object ModelImporter {
             }
 
             ModelPaths.isWhisperLooseFileName(cleanName) -> {
+                val tier = ModelPaths.classifyWhisperTier(cleanName)
+                val targetDir = ModelPaths.whisperTierDir(ModelPaths.whisperDir(filesDir), tier)
                 copySingleFile(
                     inputStream,
-                    File(ModelPaths.whisperDir(filesDir), cleanName),
-                    labelPrefix = "whisper/"
+                    File(targetDir, cleanName),
+                    labelPrefix = "whisper/$tier/"
                 )
             }
 
@@ -183,15 +185,18 @@ object ModelImporter {
                 lowerFiles.any { it.contains("-decoder") && it.endsWith(".onnx") }
 
             if (isWhisperBundle) {
-                val whisperDir = ModelPaths.whisperDir(filesDir).apply { mkdirs() }
-                // Clean old Whisper weights so encoder/decoder/tokens stay from the same model.
-                whisperDir.listFiles()?.forEach { it.deleteRecursively() }
-                moveRecursively(sourceRoot, whisperDir)
-                val resolved = ModelPaths.resolveWhisperFiles(whisperDir)
+                val encoderName = lowerFiles.firstOrNull { it.contains("-encoder") && it.endsWith(".onnx") }.orEmpty()
+                val tier = ModelPaths.classifyWhisperTier(encoderName)
+                val whisperRoot = ModelPaths.whisperDir(filesDir).apply { mkdirs() }
+                val tierDir = ModelPaths.whisperTierDir(whisperRoot, tier).apply { mkdirs() }
+                // Clean only this tier's folder so base & small can coexist side by side.
+                tierDir.listFiles()?.forEach { it.deleteRecursively() }
+                moveRecursively(sourceRoot, tierDir)
+                val resolved = ModelPaths.resolveWhisperFilesForTier(whisperRoot, tier)
                 val statusMsg = if (resolved.isReady) {
-                    "Imported Whisper STT '${resolved.modelLabel}' ($extractedCount files) — READY!"
+                    "Imported Whisper '$tier' (${resolved.modelLabel}, $extractedCount files) — READY!"
                 } else {
-                    "Imported Whisper zip ($extractedCount files). Still missing: ${resolved.missingItems().joinToString(", ")}"
+                    "Imported Whisper '$tier' zip ($extractedCount files). Still missing: ${resolved.missingItems().joinToString(", ")}"
                 }
                 ModelImportResult(ok = true, message = statusMsg, importedFiles = extractedCount)
             } else {

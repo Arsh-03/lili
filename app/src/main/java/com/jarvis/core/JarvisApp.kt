@@ -83,7 +83,14 @@ class JarvisApp : Application() {
 
         val kvBackend = SharedPrefsKeyValueBackend(localStore)
         ttsEngine = KokoroTtsEngine(this, ModelPaths.kokoroDir(filesDir))
-        whisperEngine = WhisperSttEngine(this, ModelPaths.whisperDir(filesDir))
+        whisperEngine = WhisperSttEngine(
+            context = this,
+            modelDir = ModelPaths.whisperDir(filesDir),
+            availableMemoryProvider = {
+                val snap = memoryMonitor.refresh()
+                snap.availableSystemMb to snap.isLowMemory
+            }
+        )
         sileroVadEngine = com.jarvis.core.audio.SileroVadEngine(ModelPaths.vadDir(filesDir))
         speakerVerifier = com.jarvis.core.audio.SpeakerVerifierEngine(
             speakerDir = ModelPaths.speakerDir(filesDir),
