@@ -139,7 +139,11 @@ object FastCommandMatcher {
                 .replace(TRAILING_UI_NOUN_REGEX, "")
                 .trim()
             val words = rawLabel.split(" ").filter { it.isNotEmpty() }
-            if (rawLabel.isNotEmpty() && words.size <= 3 && words.none { it in LAUNCH_STOP_WORDS }) {
+            if (rawLabel.isNotEmpty() &&
+                words.size <= 3 &&
+                words.none { it in LAUNCH_STOP_WORDS } &&
+                !ConfidenceRouter.isRiskyLabel(rawLabel)
+            ) {
                 return ToolCall(
                     ToolRegistry.CLICK_LABEL,
                     MiniJson.stringify(mapOf("label" to rawLabel))
