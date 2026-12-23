@@ -38,7 +38,7 @@ jobs:
             echo "FAIL: Forbidden permission detected in AndroidManifest.xml!"
             exit 1
           fi
-          if grep -Eiq 'okhttp|retrofit|firebase-analytics|mixpanel|segment|amplitude|crashlytics' app/build.gradle.kts gradle/libs.versions.toml; then
+          if grep -hvE '^[[:space:]]*(//|#)' app/build.gradle.kts gradle/libs.versions.toml | grep -Eiq 'okhttp|retrofit|firebase-analytics|mixpanel|segment|amplitude|crashlytics'; then
             echo "FAIL: Forbidden networking/analytics dependency detected!"
             exit 1
           fi
