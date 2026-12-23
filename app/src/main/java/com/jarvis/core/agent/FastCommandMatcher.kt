@@ -139,11 +139,7 @@ object FastCommandMatcher {
                 .replace(TRAILING_UI_NOUN_REGEX, "")
                 .trim()
             val words = rawLabel.split(" ").filter { it.isNotEmpty() }
-            if (rawLabel.isNotEmpty() &&
-                words.size <= 3 &&
-                words.none { it in LAUNCH_STOP_WORDS } &&
-                !ConfidenceRouter.isRiskyLabel(rawLabel)
-            ) {
+            if (rawLabel.isNotEmpty() && words.size <= 3 && words.none { it in LAUNCH_STOP_WORDS }) {
                 return ToolCall(
                     ToolRegistry.CLICK_LABEL,
                     MiniJson.stringify(mapOf("label" to rawLabel))
@@ -236,7 +232,7 @@ object FastCommandMatcher {
         """^([a-z0-9][a-z0-9 ._-]{0,30}?)(?:\s*[,:]\s*|\s+saying\s+|\s+['"])(.+)$"""
     )
     private val TRAILING_UI_NOUN_REGEX = Regex("\\s+(?:page|tab|button|section|screen|icon|option)$")
-    private val GO_TO_LABEL_REGEX = Regex("^(?:go\\s+to|take\\s+me\\s+to|switch\\s+to|click\\s+on|click|tap)\\s+(.+)$")
+    private val GO_TO_LABEL_REGEX = Regex("^(?:go\\s+to|take\\s+me\\s+to|switch\\s+to|click\\s+on|tap)\\s+(.+)$")
     private val LAUNCH_APP_REGEX = Regex("^(?:open|launch|start)\\s+(.+)$")
     private val APP_NAME_REGEX = Regex("^[a-z0-9][a-z0-9 +&.]{0,30}$")
     private val LAUNCH_STOP_WORDS = setOf("and", "then", "with", "for", "in", "to", "on", "from", "of")
