@@ -62,7 +62,7 @@ class RgbaFrameUtilsTest {
         assertEquals(
             "Objects: bottle (84%), phone\nText: OPEN",
             RgbaFrameUtils.summarizeMirageJson(
-                """{"objects":[{"label":"bottle","score":0.84},{"name":"phone"}],"text":[{"text":"OPEN"}]}"""
+                """{"objects":[{"label":"bottle","score":0.84},{"name":"phone","score":-nan}],"text":[{"string":"OPEN"}]}"""
             )
         )
         assertEquals(

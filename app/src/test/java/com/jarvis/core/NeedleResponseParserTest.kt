@@ -55,4 +55,15 @@ class NeedleResponseParserTest {
         assertTrue(empty.functionCalls.isEmpty())
         assertEquals(0.0, empty.confidence, 0.001)
     }
+
+    @Test
+    fun parsesRealNeedle3EnvelopeWithNullErrorCode() {
+        val real = """
+            {"type":"call","success":true,"error":null,"error_code":null,"reason":null,"function_calls":[{"name":"toggle_system","arguments":{"setting":"flashlight","state":"on"}}],"suppressed_calls":[],"reasoning":"\"turn on flashlight\" -> flashlight on","confidence":0.92}
+        """.trimIndent()
+        val parsed = NeedleResponseParser.parse(real)
+        assertEquals(1, parsed.functionCalls.size)
+        assertEquals(ToolRegistry.TOGGLE_SYSTEM, parsed.functionCalls[0].name)
+        assertEquals(0.92, parsed.confidence, 0.001)
+    }
 }

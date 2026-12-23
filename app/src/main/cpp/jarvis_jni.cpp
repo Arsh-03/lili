@@ -378,9 +378,9 @@ Java_com_jarvis_core_native_NativeBridge_analyzeFrame(
 
     const std::string query = jstring_to_std(env, query_j);
     // Filter out noisy low-confidence boxes and bulky segmentation masks by default.
+    // Do NOT include "description" in sections — Mirage rejects it as an unknown section name.
     static const char* kDefaultMirageOptions =
-        "{\"sections\":[\"description\",\"objects\",\"text\"],"
-        "\"fields\":[\"bbox\",\"score\"],"
+        "{\"fields\":[\"bbox\",\"score\"],"
         "\"conf\":0.35,\"text_conf\":0.45,\"max_objects\":10,\"max_text_lines\":8}";
     const char* options_ptr = (!query.empty() && query[0] == '{') ? query.c_str() : kDefaultMirageOptions;
 
@@ -395,6 +395,19 @@ Java_com_jarvis_core_native_NativeBridge_analyzeFrame(
         out.data(),
         static_cast<int>(out.size())
     );
+    if (rc < 0 && cactus_last_error() && std::strstr(cactus_last_error(), "invalid options") != nullptr) {
+        out.assign(65536, 0);
+        rc = cactus_describe(
+            rgb.data(),
+            static_cast<int>(width),
+            static_cast<int>(height),
+            nullptr,
+            "en",
+            nullptr,
+            out.data(),
+            static_cast<int>(out.size())
+        );
+    }
     if (rc < 0 && is_buffer_too_small(cactus_last_error())) {
         out.assign(262144, 0);
         rc = cactus_describe(

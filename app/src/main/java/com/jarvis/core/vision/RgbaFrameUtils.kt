@@ -149,8 +149,10 @@ object RgbaFrameUtils {
         val trimmed = rawJson.trim()
         if (trimmed.isEmpty()) return "Empty response from Mirage."
 
-        val obj = MiniJson.parseObject(trimmed) ?: return trimmed
-        if (obj.containsKey("error_code") || obj["ok"] == false) {
+        // Mirage native engine can occasionally emit `-nan` / `nan` for detection scores.
+        val sanitized = trimmed.replace(NAN_TOKEN_REGEX, ": null")
+        val obj = MiniJson.parseObject(sanitized) ?: return trimmed
+        if (obj["error_code"] != null || obj["ok"] == false || obj["success"] == false) {
             val code = obj["error_code"]?.toString() ?: "ERROR"
             val msg = obj["message"]?.toString() ?: trimmed
             return "$code: $msg"
@@ -191,8 +193,8 @@ object RgbaFrameUtils {
                 val lines = textField.mapNotNull { entry ->
                     when (entry) {
                         is String -> entry.trim().takeIf { it.isNotEmpty() }
-                        is Map<*, *> -> (entry["text"] ?: entry["value"])?.toString()?.trim()
-                            ?.takeIf { it.isNotEmpty() }
+                        is Map<*, *> -> (entry["string"] ?: entry["text"] ?: entry["value"])
+                            ?.toString()?.trim()?.takeIf { it.isNotEmpty() }
                         else -> null
                     }
                 }.distinct().take(5)
@@ -202,4 +204,6 @@ object RgbaFrameUtils {
 
         return if (parts.isNotEmpty()) parts.joinToString("\n") else trimmed
     }
+
+    private val NAN_TOKEN_REGEX = Regex(":\\s*-?(?:nan|NaN|inf|Infinity)\\b")
 }

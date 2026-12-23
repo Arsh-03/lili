@@ -202,7 +202,8 @@ object NeedleResponseParser {
             ?: return RouterResponse(emptyList(), 0.0, rawOutput)
 
         // Native error payloads always fall back with zero confidence.
-        if (root.containsKey("error_code") || root["ok"] == false) {
+        // Note: Needle 3 success envelopes include "error_code": null.
+        if (root["error_code"] != null || root["ok"] == false || root["success"] == false) {
             return RouterResponse(emptyList(), 0.0, rawOutput)
         }
 

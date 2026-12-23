@@ -220,7 +220,7 @@ class VoiceForegroundService : Service() {
         if (customResult != null) {
             val (engineLabel, customText) = customResult
             val trimmed = customText.trim()
-            if (trimmed.isNotEmpty()) {
+            if (trimmed.isNotEmpty() && !isNoiseHallucination(trimmed)) {
                 val normalized = dialectNormalizer.normalize(trimmed).normalized
                 _state.value = _state.value.copy(
                     status = "LISTENING",
@@ -261,7 +261,7 @@ class VoiceForegroundService : Service() {
         }
 
         val text = json.optString("text", "").trim()
-        if (text.isNotEmpty()) {
+        if (text.isNotEmpty() && !isNoiseHallucination(text)) {
             val normalized = dialectNormalizer.normalize(text).normalized
             _state.value = _state.value.copy(
                 status = "LISTENING",
@@ -272,6 +272,16 @@ class VoiceForegroundService : Service() {
             )
             onTranscript?.invoke(normalized)
         }
+    }
+
+    private fun isNoiseHallucination(text: String): Boolean {
+        val t = text.trim()
+        if (t.length <= 2) return true
+        if ((t.startsWith("(") && t.endsWith(")")) || (t.startsWith("[") && t.endsWith("]"))) {
+            return true
+        }
+        val lower = t.lowercase().trimEnd('.', '!', '?')
+        return lower in setOf("you", "thank you", "thanks", "hmm", "uh", "um", "bye", "wow", "oh", "is")
     }
 
     private fun stopCapture() {

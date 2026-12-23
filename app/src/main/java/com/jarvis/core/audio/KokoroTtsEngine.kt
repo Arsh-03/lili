@@ -94,11 +94,18 @@ class KokoroTtsEngine(
                 )
                 val generated = generate.invoke(tts, text, speakerId, speed) ?: return false
                 val samples = generated.javaClass.getMethod("getSamples").invoke(generated) as? FloatArray
-                    ?: return false
+                    ?: run {
+                        lastError = "Kokoro returned null audio samples."
+                        return false
+                    }
+                if (samples.isEmpty()) {
+                    lastError = "Kokoro generated 0 audio samples."
+                    return false
+                }
                 val sampleRate = (generated.javaClass.getMethod("getSampleRate").invoke(generated) as? Int)
                     ?: 24000
 
-                playPcmFloat(samples, sampleRate)
+                playPcm16(samples, sampleRate)
                 lastError = null
                 true
             } catch (t: Throwable) {
@@ -149,13 +156,24 @@ class KokoroTtsEngine(
         }
     }
 
-    private fun playPcmFloat(samples: FloatArray, sampleRate: Int) {
+    /**
+     * Converts normalized float samples [-1, 1] to PCM-16 mono, which is supported on
+     * virtually every Android AudioTrack HAL (avoiding MODE_STATIC float buffer failures).
+     */
+    private fun playPcm16(samples: FloatArray, sampleRate: Int) {
+        val safeRate = if (sampleRate > 0) sampleRate else 24_000
+        val pcm16 = ShortArray(samples.size) { i ->
+            val clamped = samples[i].coerceIn(-1.0f, 1.0f)
+            (clamped * 32767.0f).toInt().toShort()
+        }
+        val dataBytes = pcm16.size * 2
         val minBuf = AudioTrack.getMinBufferSize(
-            sampleRate,
+            safeRate,
             AudioFormat.CHANNEL_OUT_MONO,
-            AudioFormat.ENCODING_PCM_FLOAT
-        )
-        val byteSize = (samples.size * 4).coerceAtLeast(minBuf)
+            AudioFormat.ENCODING_PCM_16BIT
+        ).coerceAtLeast(safeRate / 10 * 2) // >= 100 ms fallback
+        val byteSize = maxOf(dataBytes, minBuf)
+
         val track = AudioTrack.Builder()
             .setAudioAttributes(
                 AudioAttributes.Builder()
@@ -165,8 +183,8 @@ class KokoroTtsEngine(
             )
             .setAudioFormat(
                 AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                    .setSampleRate(sampleRate)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(safeRate)
                     .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
                     .build()
             )
@@ -175,9 +193,9 @@ class KokoroTtsEngine(
             .build()
 
         try {
-            track.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
+            track.write(pcm16, 0, pcm16.size, AudioTrack.WRITE_BLOCKING)
             track.play()
-            val durationMs = ((samples.size.toDouble() / sampleRate.toDouble()) * 1000.0).toLong()
+            val durationMs = ((pcm16.size.toDouble() / safeRate.toDouble()) * 1000.0).toLong()
             Thread.sleep(durationMs.coerceAtLeast(50L))
             track.stop()
         } finally {
