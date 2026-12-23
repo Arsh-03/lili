@@ -139,7 +139,9 @@ class JarvisApp : Application() {
                 val ok = com.jarvis.core.notifications.ReplyHandleRegistry.sendReply(this, draftId, reply)
                 if (ok) {
                     inboxStore.removeDraft(draftId, "Replied via MCP")
-                    com.jarvis.core.service.ReplyNotificationHelper.dismissDraft(this, draftId)
+                    com.jarvis.core.service.ReplyNotificationHelper.dismissDraftNotification(this, draftId)
+                    com.jarvis.core.service.ReplyNotificationHelper.dismissVipNotification(this, draftId)
+                    com.jarvis.core.service.ReplyNotificationHelper.cancelVipReminder(this, draftId)
                     com.jarvis.core.widget.QuickReplyWidgetProvider.updateAllWidgets(this)
                 }
                 ok
