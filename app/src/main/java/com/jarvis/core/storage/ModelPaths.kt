@@ -61,9 +61,11 @@ object ModelPaths {
     const val KOKORO_SUBDIR = "kokoro"
     const val WHISPER_SUBDIR = "whisper"
     const val VAD_SUBDIR = "vad"
+    const val SPEAKER_SUBDIR = "speaker"
     const val FALLBACK_SUBDIR = "fallback"
     const val DEFAULT_FALLBACK_FILENAME = "qwen3.5-2b-int4.cact"
     const val DEFAULT_SILERO_VAD_FILENAME = "silero_vad.onnx"
+    const val DEFAULT_SPEAKER_FILENAME = "wespeaker_en_voxceleb_resnet34_LM.onnx"
 
     fun modelsDir(filesDir: File): File = File(filesDir, MODELS_SUBDIR)
 
@@ -72,6 +74,8 @@ object ModelPaths {
     fun whisperDir(filesDir: File): File = File(modelsDir(filesDir), WHISPER_SUBDIR)
 
     fun vadDir(filesDir: File): File = File(modelsDir(filesDir), VAD_SUBDIR)
+
+    fun speakerDir(filesDir: File): File = File(modelsDir(filesDir), SPEAKER_SUBDIR)
 
     fun fallbackDir(filesDir: File): File = File(modelsDir(filesDir), FALLBACK_SUBDIR)
 
@@ -83,6 +87,7 @@ object ModelPaths {
         kokoroDir(filesDir).mkdirs()
         whisperDir(filesDir).mkdirs()
         vadDir(filesDir).mkdirs()
+        speakerDir(filesDir).mkdirs()
         fallbackDir(filesDir).mkdirs()
         return root
     }
@@ -148,6 +153,26 @@ object ModelPaths {
     fun isVadFileName(fileName: String): Boolean {
         val lower = fileName.trim().lowercase()
         return lower.endsWith(".onnx") && (lower.contains("silero") || lower.contains("vad"))
+    }
+
+    fun resolveSpeakerModelFile(speakerDir: File): File? {
+        val preferred = File(speakerDir, DEFAULT_SPEAKER_FILENAME)
+        if (preferred.isFile && preferred.length() > 0L) return preferred
+        return speakerDir.listFiles()
+            ?.filter { it.isFile && it.length() > 0L && it.name.lowercase().endsWith(".onnx") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.firstOrNull()
+    }
+
+    fun isSpeakerFileName(fileName: String): Boolean {
+        val lower = fileName.trim().lowercase()
+        if (!lower.endsWith(".onnx")) return false
+        return lower.contains("wespeaker") ||
+            lower.contains("3dspeaker") ||
+            lower.contains("eres2net") ||
+            lower.contains("titanet") ||
+            lower.contains("campplus") ||
+            lower.contains("speaker")
     }
 
     fun isWhisperLooseFileName(fileName: String): Boolean {

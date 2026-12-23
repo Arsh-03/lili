@@ -53,6 +53,9 @@ class JarvisApp : Application() {
     lateinit var sileroVadEngine: com.jarvis.core.audio.SileroVadEngine
         private set
 
+    lateinit var speakerVerifier: com.jarvis.core.audio.SpeakerVerifierEngine
+        private set
+
     @Volatile
     var useWhisperWhenReady: Boolean = true
 
@@ -78,12 +81,17 @@ class JarvisApp : Application() {
         localStore = createEncryptedLocalStore()
         memoryMonitor.refresh()
 
+        val kvBackend = SharedPrefsKeyValueBackend(localStore)
         ttsEngine = KokoroTtsEngine(this, ModelPaths.kokoroDir(filesDir))
         whisperEngine = WhisperSttEngine(this, ModelPaths.whisperDir(filesDir))
         sileroVadEngine = com.jarvis.core.audio.SileroVadEngine(ModelPaths.vadDir(filesDir))
+        speakerVerifier = com.jarvis.core.audio.SpeakerVerifierEngine(
+            speakerDir = ModelPaths.speakerDir(filesDir),
+            store = com.jarvis.core.audio.VoiceprintStore(kvBackend)
+        )
         mirageController = MirageController(this)
 
-        val aliasStore = PrefixedAliasStore(SharedPrefsKeyValueBackend(localStore))
+        val aliasStore = PrefixedAliasStore(kvBackend)
         dialectNormalizer = DialectNormalizer(store = aliasStore)
 
         fallbackManager = FallbackLlmManager(
@@ -135,6 +143,7 @@ class JarvisApp : Application() {
 
         VoiceForegroundService.dialectNormalizer = dialectNormalizer
         VoiceForegroundService.sileroVadEngine = sileroVadEngine
+        VoiceForegroundService.speakerVerifier = speakerVerifier
         VoiceForegroundService.isConfirmationPending = {
             agentController.state.value.pendingPrompt != null
         }

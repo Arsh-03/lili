@@ -23,6 +23,7 @@ import com.jarvis.core.agent.DialectNormalizer
 import com.jarvis.core.agent.WakeGateResult
 import com.jarvis.core.agent.WakePhraseGate
 import com.jarvis.core.audio.SileroVadEngine
+import com.jarvis.core.audio.SpeakerVerifierEngine
 import com.jarvis.core.audio.VadChunker
 import com.jarvis.core.audio.WakeWordDetector
 import com.jarvis.core.native.NativeBridge
@@ -45,6 +46,9 @@ data class VoiceServiceState(
     val vadMode: String = "RMS",
     val dspStatus: String = "none",
     val wakeRequired: Boolean = true,
+    val speakerStatus: String = "IDLE",
+    val speakerLockEnabled: Boolean = false,
+    val speakerEnrollRemaining: Int = 0,
     val lastRms: Double = 0.0,
     val lastTranscript: String = "",
     val lastNormalizedTranscript: String = "",
@@ -97,6 +101,19 @@ class VoiceForegroundService : Service() {
         /** Optional neural Silero VAD (falls back to RMS VadChunker if absent/unloaded). */
         @Volatile
         var sileroVadEngine: SileroVadEngine? = null
+
+        /** Optional offline speaker verification ("only my voice executes commands"). */
+        @Volatile
+        var speakerVerifier: SpeakerVerifierEngine? = null
+
+        fun refreshSpeakerStatus() {
+            val verifier = speakerVerifier ?: return
+            _state.value = _state.value.copy(
+                speakerStatus = verifier.lastStatus,
+                speakerLockEnabled = verifier.isLockActive(),
+                speakerEnrollRemaining = verifier.enrollRemaining
+            )
+        }
 
         /** Optional future openWakeWord detector hook (null = direct VAD mode). */
         @Volatile
@@ -301,10 +318,16 @@ class VoiceForegroundService : Service() {
     }
 
     private fun handleSpeechChunk(pcmChunk: ShortArray) {
+        val verifier = speakerVerifier
+        if (verifier != null && verifier.consumeEnrollmentClip(pcmChunk, SAMPLE_RATE)) {
+            refreshSpeakerStatus()
+            return
+        }
+
         val customResult = customTranscriber?.invoke(pcmChunk, SAMPLE_RATE)
         if (customResult != null) {
             val (engineLabel, customText) = customResult
-            dispatchRecognizedText(engineLabel, customText)
+            dispatchRecognizedText(engineLabel, customText, pcmChunk)
             return
         }
 
@@ -335,10 +358,10 @@ class VoiceForegroundService : Service() {
         }
 
         val text = json.optString("text", "").trim()
-        dispatchRecognizedText("WHISTLE", text)
+        dispatchRecognizedText("WHISTLE", text, pcmChunk)
     }
 
-    private fun dispatchRecognizedText(engineLabel: String, rawText: String) {
+    private fun dispatchRecognizedText(engineLabel: String, rawText: String, pcmChunk: ShortArray) {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty() || isNoiseHallucination(trimmed)) return
 
@@ -371,10 +394,34 @@ class VoiceForegroundService : Service() {
             }
         }
 
+        // Enforce Speaker Verification (fail-closed when Voice Lock is enabled).
+        val verifier = speakerVerifier
+        var spkStatus = _state.value.speakerStatus
+        if (verifier != null) {
+            val verify = verifier.verify(pcmChunk, SAMPLE_RATE)
+            spkStatus = verify.status
+            if (!verify.allowed) {
+                _state.value = _state.value.copy(
+                    status = "LISTENING",
+                    activeEngine = engineLabel,
+                    speakerStatus = verify.status,
+                    speakerLockEnabled = verifier.isLockActive(),
+                    speakerEnrollRemaining = verifier.enrollRemaining,
+                    lastTranscript = trimmed,
+                    lastNormalizedTranscript = "(blocked — voice ${verify.status})",
+                    lastError = null
+                )
+                return
+            }
+        }
+
         val normalized = dialectNormalizer.normalize(commandText).normalized
         _state.value = _state.value.copy(
             status = "LISTENING",
             activeEngine = engineLabel,
+            speakerStatus = spkStatus,
+            speakerLockEnabled = verifier?.isLockActive() == true,
+            speakerEnrollRemaining = verifier?.enrollRemaining ?: 0,
             lastTranscript = trimmed,
             lastNormalizedTranscript = normalized,
             lastError = null

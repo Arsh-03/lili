@@ -289,6 +289,9 @@ private fun DiagnosticsScreen(
     var useWhisper by remember { mutableStateOf(initialUseWhisper) }
     var whisperMode by remember { mutableStateOf(whisperEngine.mode) }
     var sileroPresent by remember { mutableStateOf(VoiceForegroundService.sileroVadEngine?.isModelPresent() == true) }
+    var speakerModelName by remember { mutableStateOf(VoiceForegroundService.speakerVerifier?.activeModelName() ?: "none") }
+    var speakerStored by remember { mutableStateOf(VoiceForegroundService.speakerVerifier?.stored()) }
+    var speakerNote by remember { mutableStateOf("") }
     var quickAliasOpen by remember { mutableStateOf(false) }
     var quickAliasTarget by remember { mutableStateOf("") }
     var quickAliasNote by remember { mutableStateOf("") }
@@ -311,6 +314,10 @@ private fun DiagnosticsScreen(
         whisperLabel = whisperEngine.activeModelLabel()
         VoiceForegroundService.sileroVadEngine?.onModelImported()
         sileroPresent = VoiceForegroundService.sileroVadEngine?.isModelPresent() == true
+        VoiceForegroundService.speakerVerifier?.onModelImported()
+        speakerModelName = VoiceForegroundService.speakerVerifier?.activeModelName() ?: "none"
+        speakerStored = VoiceForegroundService.speakerVerifier?.stored()
+        VoiceForegroundService.refreshSpeakerStatus()
     }
 
     Column(
@@ -464,6 +471,75 @@ private fun DiagnosticsScreen(
                         onSetWhisperMode(WhisperMode.AUTO_TRANSLATE)
                     }) { Text(if (whisperMode == WhisperMode.AUTO_TRANSLATE) "Auto→EN ✓" else "Auto→EN") }
                     OutlinedButton(onClick = onUnloadWhisper) { Text("Unload") }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val verifier = VoiceForegroundService.speakerVerifier
+                val stored = remember(
+                    voiceState.speakerStatus,
+                    voiceState.speakerEnrollRemaining,
+                    voiceState.speakerLockEnabled,
+                    speakerStored
+                ) {
+                    verifier?.stored() ?: speakerStored
+                }
+                val threshold = stored?.threshold ?: 0.60
+                val enrolled = stored?.isEnrolled == true
+                val lockOn = stored?.enabled == true
+                Text("Voiceprint Lock (Only My Voice)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Model: ${if (speakerModelName != "none") "READY ($speakerModelName)" else "MISSING (import wespeaker .onnx)"}"
+                )
+                Text(
+                    "Voiceprint: ${if (enrolled) "Enrolled (${stored!!.sampleCount} clips)" else "Not enrolled"} | " +
+                        "Lock: ${if (lockOn) "ON" else "OFF"}"
+                )
+                Text("Status: ${voiceState.speakerStatus}" +
+                    if (voiceState.speakerEnrollRemaining > 0) " (${voiceState.speakerEnrollRemaining} clips left)" else ""
+                )
+                if (speakerNote.isNotEmpty()) {
+                    Text(speakerNote, style = MaterialTheme.typography.bodySmall)
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {
+                        val started = verifier?.startEnrollment(3) == true
+                        VoiceForegroundService.refreshSpeakerStatus()
+                        speakerStored = verifier?.stored()
+                        speakerNote = if (started) {
+                            "Speak 3 short phrases aloud (Voice Ears must be running)."
+                        } else {
+                            verifier?.lastError ?: "Could not start enrollment."
+                        }
+                    }) {
+                        Text(if (voiceState.speakerEnrollRemaining > 0) "Enrolling..." else "Enroll (3 clips)")
+                    }
+                    OutlinedButton(onClick = {
+                        speakerStored = verifier?.clearVoiceprint()
+                        VoiceForegroundService.refreshSpeakerStatus()
+                        speakerNote = "Voiceprint cleared."
+                    }) { Text("Clear") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val next = !lockOn
+                        speakerStored = verifier?.setLockEnabled(next)
+                        VoiceForegroundService.refreshSpeakerStatus()
+                        speakerNote = if (next && speakerStored?.enabled != true) {
+                            "Enroll your voice first before turning Lock ON."
+                        } else {
+                            ""
+                        }
+                    }) { Text(if (lockOn) "Lock: ON ✓" else "Lock: OFF") }
+                    OutlinedButton(onClick = {
+                        speakerStored = verifier?.setThreshold(threshold - 0.05)
+                    }) { Text("-") }
+                    Text("Thr: ${"%.2f".format(java.util.Locale.US, threshold)}")
+                    OutlinedButton(onClick = {
+                        speakerStored = verifier?.setThreshold(threshold + 0.05)
+                    }) { Text("+") }
                 }
             }
         }

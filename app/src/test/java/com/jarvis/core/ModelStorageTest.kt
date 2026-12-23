@@ -72,6 +72,16 @@ class ModelStorageTest {
         assertTrue(resVad.message.contains("vad/"))
         assertEquals("silero_vad.onnx", ModelPaths.resolveVadModelFile(ModelPaths.vadDir(filesDir))?.name)
 
+        val resSpeaker = ModelImporter.importFromStream(
+            filesDir, "wespeaker_en_voxceleb_resnet34_LM.onnx", ByteArrayInputStream(byteArrayOf(10, 11))
+        )
+        assertTrue(resSpeaker.ok)
+        assertTrue(resSpeaker.message.contains("speaker/"))
+        assertEquals(
+            "wespeaker_en_voxceleb_resnet34_LM.onnx",
+            ModelPaths.resolveSpeakerModelFile(ModelPaths.speakerDir(filesDir))?.name
+        )
+
         val skipped = ModelImporter.importFromStream(
             filesDir, "notes.pdf", ByteArrayInputStream(byteArrayOf(7))
         )

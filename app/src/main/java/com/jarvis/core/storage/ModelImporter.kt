@@ -60,6 +60,14 @@ object ModelImporter {
                 )
             }
 
+            ModelPaths.isSpeakerFileName(cleanName) -> {
+                copySingleFile(
+                    inputStream,
+                    File(ModelPaths.speakerDir(filesDir), cleanName),
+                    labelPrefix = "speaker/"
+                )
+            }
+
             lower.endsWith(".onnx") ||
                 lower in KOKORO_EXACT_FILES ||
                 (lower.startsWith("lexicon") && lower.endsWith(".txt")) -> {
