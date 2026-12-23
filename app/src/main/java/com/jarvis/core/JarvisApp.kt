@@ -159,6 +159,13 @@ class JarvisApp : Application() {
                 } catch (_: InterruptedException) {
                     // Continue.
                 }
+            },
+            onConfirmationChanged = { prompt ->
+                if (prompt != null) {
+                    com.jarvis.core.service.ConfirmNotificationHelper.show(this, prompt)
+                } else {
+                    com.jarvis.core.service.ConfirmNotificationHelper.dismiss(this)
+                }
             }
         )
 

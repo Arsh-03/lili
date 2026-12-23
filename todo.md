@@ -2,7 +2,7 @@
 
 Air-gapped Android Kotlin + Jetpack Compose + C++ JNI AI agent (`arm64-v8a`, **NO `INTERNET` permission**, `CACTUS_TELEMETRY=0`, 8 GB RAM target).
 
-> **Current baseline:** **`build-19`** (Feature `16` pushed). See [`docs/summary.md`](docs/summary.md) for the full changelog of completed features `01`–`16`. *(Air/hand gestures via MediaPipe Hands intentionally dropped to avoid 150–300 MB extra RAM and continuous battery/camera overhead.)*
+> **Current baseline:** **`build-21`** (Features `16` & `17` pushed). See [`docs/summary.md`](docs/summary.md) for the full changelog of completed features `01`–`17`. *(Air/hand gestures via MediaPipe Hands intentionally dropped to avoid 150–300 MB extra RAM and continuous battery/camera overhead.)*
 
 ---
 
@@ -216,3 +216,4 @@ Goal: Add Google AI Edge Eloquent's underlying runtime (`LiteRT-LM` + `gemma-4-E
 | 14 | WeSpeaker Voiceprint Lock (Only My Voice) | [`docs/14-wespeaker-voiceprint-lock.md`](docs/14-wespeaker-voiceprint-lock.md) |
 | 15 | Adaptive `Whisper small` ↔ `base` RAM Auto-Switcher | [`docs/15-adaptive-whisper-switcher.md`](docs/15-adaptive-whisper-switcher.md) |
 | 16 | Multi-Step Execution, Global Actions & Draft Messaging | [`docs/16-multi-step-and-global-actions.md`](docs/16-multi-step-and-global-actions.md) |
+| 17 | Heads-Up Yes / No Confirmation Notification | [`docs/17-confirmation-notification.md`](docs/17-confirmation-notification.md) |

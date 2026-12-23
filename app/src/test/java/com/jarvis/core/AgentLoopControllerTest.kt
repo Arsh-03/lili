@@ -151,6 +151,33 @@ class AgentLoopControllerTest {
     }
 
     @Test
+    fun confirmationNotificationShowsAndDismissesOnResolve() {
+        val handler = FakeHandler()
+        val events = mutableListOf<String?>()
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { _, _, _ -> """{"function_calls":[],"confidence":0.0}""" },
+            getScreenSnapshot = { "com.whatsapp" to "[]" },
+            onConfirmationChanged = { events.add(it) }
+        )
+
+        controller.processCommand("tap send")
+        assertEquals(1, events.size)
+        assertNotNull(events[0])
+
+        controller.cancelPending()
+        assertEquals(2, events.size)
+        assertNull(events[1])
+
+        controller.processCommand("tap send")
+        controller.confirmPending()
+        assertNotNull(events[2])
+        assertNull(events[3])
+    }
+
+    @Test
     fun mediumConfidenceMutatingActionWaitsForConfirmOrCancelInDialect() {
         val handler = FakeHandler()
         val spokenPrompts = mutableListOf<String>()

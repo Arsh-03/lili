@@ -26,7 +26,8 @@ class AgentLoopController(
     private val getScreenSnapshot: () -> Pair<String, String>,
     private val onSpeakPrompt: ((String) -> Unit)? = null,
     private val onFallback: ((rawCommand: String, normalizedCommand: String, reason: String) -> String)? = null,
-    private val waitBetweenSteps: ((toolName: String) -> Unit)? = null
+    private val waitBetweenSteps: ((toolName: String) -> Unit)? = null,
+    private val onConfirmationChanged: ((String?) -> Unit)? = null
 ) {
     private val lock = Any()
     private val _state = MutableStateFlow(AgentLoopState())
@@ -45,8 +46,7 @@ class AgentLoopController(
             val steps = MultiStepPlanner.split(trimmed)
             if (steps.size <= 1) {
                 val single = executeSingleStepLocked(trimmed, alreadyNormalized)
-                _state.value = single.state
-                return single.state
+                return publishState(single.state)
             }
 
             val summaries = mutableListOf<String>()
@@ -89,8 +89,7 @@ class AgentLoopController(
                 pendingPrompt = null,
                 result = summaries.joinToString(" | ")
             )
-            _state.value = updated
-            return updated
+            return publishState(updated)
         }
     }
 
@@ -235,18 +234,14 @@ class AgentLoopController(
     fun confirmPending(): AgentLoopState {
         synchronized(lock) {
             if (!router.hasPendingConfirmation()) return _state.value
-            val updated = resolvePendingTranscriptLocked("yes")
-            _state.value = updated
-            return updated
+            return resolvePendingTranscriptLocked("yes")
         }
     }
 
     fun cancelPending(): AgentLoopState {
         synchronized(lock) {
             if (!router.hasPendingConfirmation()) return _state.value
-            val updated = resolvePendingTranscriptLocked("no")
-            _state.value = updated
-            return updated
+            return resolvePendingTranscriptLocked("no")
         }
     }
 
@@ -287,8 +282,13 @@ class AgentLoopController(
                 )
             }
         }
-        _state.value = updated
-        return updated
+        return publishState(updated)
+    }
+
+    private fun publishState(next: AgentLoopState): AgentLoopState {
+        _state.value = next
+        onConfirmationChanged?.invoke(next.pendingPrompt)
+        return next
     }
 
     private fun recordState(
