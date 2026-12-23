@@ -365,12 +365,12 @@ private fun DiagnosticsScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Text(
-            text = "Lili (Air-Gapped)",
+            text = "Lili (Offline-First)",
             style = MaterialTheme.typography.headlineSmall,
             fontWeight = FontWeight.Bold
         )
         Text(
-            text = "NO INTERNET PERMISSION • arm64-v8a • CACTUS_TELEMETRY=0",
+            text = "ONLINE MODE: OFF BY DEFAULT • APPROVAL-GATED HTTPS • CACTUS_TELEMETRY=0",
             style = MaterialTheme.typography.labelMedium
         )
 
@@ -1165,6 +1165,167 @@ private fun DiagnosticsScreen(
                             OutlinedButton(onClick = { inboxStore.removeVip(name) }) { Text("Del") }
                         }
                     }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val app = JarvisApp.instance
+                val onlineCfg = app.onlineConfig
+                val onlineClient = app.onlineMcpClient
+                val onlineOn by onlineCfg.onlineEnabled.collectAsState()
+                val wsCfg by onlineCfg.workspaceConfig.collectAsState()
+                val pendingReq by onlineClient.pendingRequest.collectAsState()
+                val lastOnlineRes by onlineClient.lastResult.collectAsState()
+
+                var queryOrUrl by remember { mutableStateOf("") }
+                var busyOnline by remember { mutableStateOf(false) }
+                var showWsConfig by remember { mutableStateOf(false) }
+                var wsClientId by remember(wsCfg.oauthClientId) { mutableStateOf(wsCfg.oauthClientId) }
+                var wsEndpoint by remember(wsCfg.mcpEndpointUrl) { mutableStateOf(wsCfg.mcpEndpointUrl) }
+
+                Text("Online MCP (Approval-Gated)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Pure HttpURLConnection • HTTPS-only • Zero OkHttp/Retrofit/analytics. Never sends voiceprint, inbox, or Vault data.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Button(
+                    onClick = {
+                        if (onlineOn) onlineClient.denyPending()
+                        onlineCfg.setOnlineEnabled(!onlineOn)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(if (onlineOn) "Online Mode: ON (Tap to Disable)" else "Online Mode: OFF (Default)")
+                }
+
+                OutlinedTextField(
+                    value = queryOrUrl,
+                    onValueChange = { queryOrUrl = it },
+                    label = { Text("Search query or https:// URL") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        enabled = queryOrUrl.isNotBlank(),
+                        onClick = {
+                            onlineClient.requestApproval(
+                                com.jarvis.core.online.OnlineMcpPolicy.createSearchRequest(queryOrUrl)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Web Search") }
+                    OutlinedButton(
+                        enabled = queryOrUrl.isNotBlank(),
+                        onClick = {
+                            onlineClient.requestApproval(
+                                com.jarvis.core.online.OnlineMcpPolicy.createFetchRequest(queryOrUrl)
+                            )
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Fetch URL") }
+                }
+
+                val pending = pendingReq
+                if (pending != null) {
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Approve Outgoing Request?", fontWeight = FontWeight.SemiBold)
+                        Text("Action: ${pending.displayTarget}", style = MaterialTheme.typography.bodySmall)
+                        Text("Method: ${pending.method}", style = MaterialTheme.typography.bodySmall)
+                        Text("URL: ${pending.url}", style = MaterialTheme.typography.labelSmall)
+                        if (pending.payloadPreview.isNotEmpty()) {
+                            Text("Payload: ${pending.payloadPreview}", style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text("Attached Data: ${pending.attachedContextSummary}", style = MaterialTheme.typography.labelSmall)
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = !busyOnline,
+                                onClick = {
+                                    busyOnline = true
+                                    app.agentScope.launch {
+                                        onlineClient.approveAndExecute(pending.id)
+                                        busyOnline = false
+                                    }
+                                },
+                                modifier = Modifier.weight(1f)
+                            ) { Text(if (busyOnline) "Running..." else "Approve") }
+                            OutlinedButton(
+                                onClick = { onlineClient.denyPending() },
+                                modifier = Modifier.weight(1f)
+                            ) { Text("Deny") }
+                        }
+                    }
+                }
+
+                val res = lastOnlineRes
+                if (res != null) {
+                    Text(
+                        "${if (res.ok) "✓" else "⚠"} ${res.summary}",
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.Medium
+                    )
+                    if (res.body.isNotBlank()) {
+                        Text(res.body.take(800), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = { showWsConfig = !showWsConfig },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        if (showWsConfig) "Hide Google Workspace Config"
+                        else "Google Workspace MCP Config (${if (wsCfg.isConfigured) "Set" else "Unset"})"
+                    )
+                }
+                if (showWsConfig) {
+                    Text(
+                        "No secrets hardcoded. Paste your own OAuth Client ID and HTTPS MCP endpoint:",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                    OutlinedTextField(
+                        value = wsClientId,
+                        onValueChange = { wsClientId = it },
+                        label = { Text("OAuth Client ID") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = wsEndpoint,
+                        onValueChange = { wsEndpoint = it },
+                        label = { Text("HTTPS MCP Endpoint URL") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { onlineCfg.saveWorkspaceConfig(wsClientId, wsEndpoint) },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Save Config") }
+                        OutlinedButton(
+                            onClick = {
+                                onlineCfg.clearWorkspaceConfig()
+                                wsClientId = ""
+                                wsEndpoint = ""
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) { Text("Clear") }
+                    }
+                    OutlinedButton(
+                        enabled = wsCfg.isConfigured,
+                        onClick = {
+                            onlineClient.requestApproval(
+                                com.jarvis.core.online.OnlineMcpPolicy.createWorkspaceRequest(
+                                    actionName = "list_recent_docs",
+                                    endpointUrl = wsCfg.mcpEndpointUrl,
+                                    argsPreview = "{}"
+                                )
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Test Workspace Approval Gate") }
                 }
             }
         }

@@ -1,202 +1,108 @@
 # Lili — Roadmap & Detailed Build Checklist (`todo.md`)
 
-Air-gapped Android Kotlin + Jetpack Compose + C++ JNI AI agent (`arm64-v8a`, **NO `INTERNET` permission**, `CACTUS_TELEMETRY=0`, 8 GB RAM target).
+Offline-first Android Kotlin + Jetpack Compose + C++ JNI AI agent (`arm64-v8a`, `CACTUS_TELEMETRY=0`, 8 GB RAM target).
 
-> **Current baseline:** **`build-31`+** (Features `16`–`26` pushed; final 100% air-gapped tag). See [`docs/summary.md`](docs/summary.md) for the full changelog of completed features `01`–`26`. *(Air/hand gestures via MediaPipe Hands intentionally dropped to avoid 150–300 MB extra RAM and continuous battery/camera overhead.)*
+> **Current baseline:** **Features `01`–`27` implemented.**
+> - **Final 100% air-gapped release (zero `INTERNET` permission):** **`build-33`** (Feature 26, commit `aba5764`).
+> - **Single-app Online MCP release (default `OFF`, approval-gated HTTPS):** **Feature 27** (latest `main`).
+> - **Persistent signing SHA-256:** `5d830bdc9109466ab24a394b3c787ce74807e602b07c65f2ef548499e034bef2`
+>
+> See [`docs/summary.md`](docs/summary.md) for the complete changelog of Features `01`–`27`. *(Air/hand gestures via MediaPipe Hands intentionally dropped to avoid 150–300 MB extra RAM and continuous battery/camera overhead.)*
 
 ---
 
-## Non-Negotiable Constraints
-- **100% Air-Gapped:** Zero `INTERNET`, `ACCESS_NETWORK_STATE`, `ACCESS_WIFI_STATE`, or external storage permissions in `app/src/main/AndroidManifest.xml`; zero networking dependencies in Gradle; audited by `aapt dump permissions` on every CI build.
-- **Documentation per feature:** Every feature gets its own `docs/<NN>-<slug>.md` file and an index row in [`docs/summary.md`](docs/summary.md).
+## Privacy & Architecture Constraints
+- **Air-Gap / Offline-First:** Features `01`–`26` (`build-33`) have zero `INTERNET`, `ACCESS_NETWORK_STATE`, or `ACCESS_WIFI_STATE`. Feature `27` adds **only** `android.permission.INTERNET`, gated behind Master **`Online Mode: OFF/ON`** (default **`OFF`**) + mandatory per-call **Approve / Deny** using pure JDK `HttpURLConnection` (HTTPS-only, SSRF-blocked, zero OkHttp/Retrofit/analytics SDKs).
+- **Documentation per feature:** Every feature has `docs/<NN>-<slug>.md` and an index row in [`docs/summary.md`](docs/summary.md).
 - **Secrets stay out of git:** Keystores remain in GitHub Actions Secrets (`DEBUG_KEYSTORE_BASE64`). Large model weights stay out of git and the APK (imported into app-private `files/models/`).
-- **8 GB RAM discipline:** Never keep two heavy models (e.g. `whisper-base` + `whisper-small`, or `Mirage` camera + fallback LLM) resident at the same time.
+- **8 GB RAM discipline:** Never keep two heavy models resident simultaneously; auto-unload on `onTrimMemory` and manual unload buttons.
 
 ---
 
-## Phase 0 — Verify `build-18` On-Device (Do First)
+## Phase 0 — On-Device Verification (Manual Testing)
 
-Before adding new layers, confirm every core feature works reliably on the phone and collect any screenshots/readouts for tuning.
+Run these on your phone once you install the latest APK (`build-33` for 100% air-gapped, or Feature 27 build for single-app with default-OFF Online Mode):
 
-- [ ] **Install `build-18` in place** over `build-17` (verify models remain intact, no package conflict).
-- [ ] **Voice Ears — Wake Gate & Hardware DSP**
-  - [ ] Confirm `DSP:` shows hardware effects (`NS+AGC+AEC` or device-supported subset).
-  - [ ] Say `"turn on flashlight"` **without** `"Lili"` → confirm `(ignored — say "Lili" first)` and flashlight stays off.
-  - [ ] Say `"Hey Lili, turn on flashlight"` → confirm instant `REFLEX_EXECUTE (1.00)` with no Yes/No prompt.
-  - [ ] Confirm casual talk in a noisy room does not keep capture stuck past `8s`.
-- [ ] **Neural Silero VAD (`silero_vad.onnx`, 629 KB)**
-  - [ ] Import `silero_vad.onnx` via **Import Model File**.
-  - [ ] Confirm **Voice Ears** switches to `VAD: SILERO (silero ready)`.
-  - [ ] Test command detection near fan/traffic noise and at arm's length.
-- [ ] **WeSpeaker Voiceprint Lock**
-  - [ ] Import `wespeaker_en_voxceleb_resnet34_LM.onnx` (25.3 MB) — or multilingual `3dspeaker_speech_eres2netv2_sv_zh-cn_16k-common.onnx` (68.1 MB).
-  - [ ] Start Voice → tap **Enroll (3 clips)** → speak 3 short phrases → confirm Lock turns **ON** automatically.
-  - [ ] Verify your own voice shows `MATCH (score)` and executes commands.
-  - [ ] Verify a second person (or playback) shows `REJECTED (score < threshold)` and is blocked.
-  - [ ] Tune threshold (`Thr: 0.60`) with `-` / `+` if needed and record the sweet spot for noisy rooms.
-- [ ] **Adaptive `Whisper small` ↔ `base` Auto-Switcher**
-  - [ ] Confirm `Whisper Tiers:` detects existing `base ✓`.
-  - [ ] (Optional) Import `small-encoder.int8.onnx` + `small-decoder.int8.onnx` + `small-tokens.txt` as a `.zip` → verify `base ✓ | small ✓` both appear without overwriting `base`.
-  - [ ] Verify `Auto` promotes to `small` at `≥ 2200 MB` free RAM, holds down to `1800 MB`, and demotes to `base` below `1800 MB`.
-- [ ] **App Launch & Camera Shutter (`build-14` fixes)**
-  - [ ] Test `"Hey Lili, open WhatsApp"` (and 2–3 other installed apps like YouTube/Instagram/Play Store).
-  - [ ] Test `"Hey Lili, open the camera"` → `"Hey Lili, click a photo"` (check OEM camera shutter detection).
-- [ ] **Quick Alias Learning**
-  - [ ] Tap **Fix last heard** under a misheard transcript → save correction → verify next utterance resolves in `<1 ms`.
-- [ ] **Pending Checks from Earlier Builds**
-  - [ ] Test **Mirage Vision** (`inspectOnce()`) on a real object/person and capture `Raw Mirage:` readout if 0 objects are returned.
-  - [ ] Test **Kokoro TTS** (**Test Kokoro Speak**) and confirm clean audible playback (`PCM_16BIT`).
-  - [ ] Confirm idle/active **RAM baseline** (`Native RSS`, free MB) and battery usage.
+- [ ] **Install in place** over previous persistent-signed build (confirm no package conflict & models stay intact).
+- [ ] **App Health Card:** Verify Accessibility, Notification Access, Overlay, Microphone, and Battery Survival (`Unrestricted`) are all green.
+- [ ] **Voice Ears — Wake Gate, DSP & Voiceprint Lock**
+  - [ ] Confirm `"turn on flashlight"` without `"Lili"` is ignored; `"Hey Lili, turn on flashlight"` runs instantly.
+  - [ ] Enroll WeSpeaker voiceprint (3 clips), verify own voice `MATCH` and second voice `REJECTED`.
+  - [ ] Confirm **Adaptive Whisper** detects `base` / `small` tiers correctly.
+- [ ] **Smart Notification Inbox & Widget (Feature 24)**
+  - [ ] Receive a WhatsApp/Telegram/SMS message → confirm heads-up `Send`/`Deny`/`Later 15m` banner and Home-Screen widget update.
+  - [ ] Confirm banking/UPI/OTP notifications are skipped cleanly.
+  - [ ] Add a VIP contact (e.g. `Mumma`) + timeout (`15/30/60m`) and verify unreplied reminder fires.
+- [ ] **Dictate & Clean + Persona + Kokoro TTS + Bubble (Feature 25)**
+  - [ ] Tap `⌨` on the floating bubble (or **Open Dictate & Clean**) → use Gboard offline EN-IN/Hindi mic → **Clean & Interpret** → **Run Intent / Save Note / Remind**.
+  - [ ] Test Kokoro `sid`/speed picker, Persona presets (`Concise` / `Buddy` / `Hinglish`), mic mute while speaking, and bubble tap barge-in.
+  - [ ] Drag bubble to bottom `✕` to dismiss and confirm position persists on reopen.
+- [ ] **Offline Local MCP Vault & Pocket Mode (Feature 26)**
+  - [ ] Enable **Pocket / Lazy Mode**, say a commitment (e.g. `"I will call Rahul tomorrow at 5 pm"`), verify it lands in **Tasks** and opens pre-filled Calendar on 1-tap.
+  - [ ] Test **Export Backup** (v2) → includes voiceprint, aliases, VIP, Vault, persona, and Kokoro voice/speed.
+- [ ] **Online MCP Mode (Feature 27, if installed)**
+  - [ ] Confirm **Online Mode** starts **OFF** and blocks requests until toggled **ON**.
+  - [ ] Run a Web Search → verify exact URL/no-private-data confirmation card appears → test **Deny** and **Approve**.
+- [ ] **Pending Earlier Checks**
+  - [ ] Share `Raw Mirage:` readout if vision still misses objects on real camera scenes.
+  - [ ] Full Airplane Mode smoke test & 30-minute Pocket Mode battery/RAM soak.
 
 ---
 
-## Phase 1 — Lazy / Pocket Mode & Commitment / Calendar Catcher (Feature 16)
-
-Goal: When the phone sits in a pocket or on a desk, Lili **lazy-listens quietly**:
-- Ignores background noise and casual speech unless called (`"Lili"` / `"Hey Lili"`).
-- Distinguishes **your voice (`ME`)** from **other speakers (`OTHER`)** using the existing `SpeakerVerifierEngine`.
-- Automatically detects promises/meetings spoken by **you** (e.g., *"I'll meet you tomorrow at 5 PM"*, *"kal 6 baje call karunga"*) and queues them locally as calendar events or reminders — zero cloud, zero internet.
-
-### Detailed Tasks
-- [ ] **1.1 Speaker Attribution Mode (`SpeakerLabel`)**
-  - [ ] Extend `SpeakerVerifierEngine` to return a structured label: `OWNER` (matches enrolled voiceprint), `OTHER` (speech below threshold), or `UNENROLLED` (no voiceprint saved yet).
-  - [ ] Keep **command execution** strictly fail-closed (`OWNER` only when Lock is ON).
-  - [ ] Allow **Lazy Commitment Detection** to run only when `OWNER` speaks (prevents a third person's promises from filling your calendar).
-- [ ] **1.2 Pure-Kotlin `CommitmentDetector.kt` + Time Parser (`app/src/main/java/com/jarvis/core/agent/`)**
-  - [ ] Detect commitment intent phrases in English + Roman Hinglish + basic Devanagari:
-    - English: `"i will meet"`, `"i'll meet"`, `"let's meet"`, `"remind me to"`, `"i promised"`, `"call you at"`, `"send it by"`, `"schedule a meeting"`.
-    - Hinglish: `"kal milte hai"`, `"kal baje"`, `"yaad dila dena"`, `"meeting hai"`, `"call karunga"`, `"bhej dunga"`.
-  - [ ] Extract relative date/time offline (using injected `Clock` / `LocalDateTime` so JVM tests are deterministic):
-    - `"today"`, `"tonight"`, `"tomorrow"`, `"kal"`, `"parso"`, weekdays (`"monday"`..`"sunday"`).
-    - Times (`"5 pm"`, `"5:30 pm"`, `"17:00"`, `"6 baje"`, `"morning"`, `"evening"`).
-    - Duration default: `30 minutes` for meetings/calls, `0` (reminder) for tasks.
-  - [ ] Extract concise title (strip filler words like `"hey"`, `"i will"`, `"tomorrow at 5 pm"`).
-- [ ] **1.3 Encrypted `CommitmentStore.kt` (reuse `AliasKeyValueBackend`)**
-  - [ ] Data model: `DetectedCommitment(id, title, rawText, startEpochMs, endEpochMs, speaker, status: PENDING | ADDED | DISMISSED, createdAtMs)`.
-  - [ ] Cap stored history (e.g. last 50 items) and persist in encrypted `JarvisApp.localStore`.
-  - [ ] Expose `StateFlow<List<DetectedCommitment>>` for Compose UI.
-- [ ] **1.4 Offline Calendar & Reminder Integration (`AndroidCalendarHelper.kt`)**
-  - [ ] **Safe default (zero extra dangerous permissions):** Launch Android's pre-filled Calendar insert intent (`Intent(Intent.ACTION_INSERT).setData(CalendarContract.Events.CONTENT_URI)`) with `TITLE`, `BEGIN_TIME`, `END_TIME`, `DESCRIPTION`.
-  - [ ] **Optional direct auto-add mode (later toggle):** If user explicitly grants `WRITE_CALENDAR` / `READ_CALENDAR`, insert directly into the primary local calendar via `CalendarContract.Events` with a reminder row in `CalendarContract.Reminders` (still zero network permissions).
-  - [ ] Optional local reminder notification via `AlarmManager` + `BroadcastReceiver` for quick non-calendar reminders.
-- [ ] **1.5 Pocket / Lazy Mode Power & Battery Guardrails**
-  - [ ] Run **Silero VAD** first; skip Whisper transcription on non-speech frames.
-  - [ ] Only invoke `CommitmentDetector` on transcripts that pass `SpeakerLabel.OWNER` (and are longer than ~3 words).
-  - [ ] Add a **`Pocket / Lazy Mode`** toggle and status counter (e.g. `Pending commitments: 2`) in `MainActivity`.
-  - [ ] Add OEM battery-optimization tip in UI (ColorOS/OxygenOS/Realme UI: set Battery → **Unrestricted** and lock app in Recents).
-- [ ] **1.6 Unit Tests & Docs**
-  - [ ] `CommitmentDetectorTest.kt` (English, Hinglish, relative dates, times, non-commitment false positives).
-  - [ ] `CommitmentStoreTest.kt` (add, mark added, dismiss, cap eviction, persistence).
-  - [ ] Document in `docs/16-lazy-pocket-commitments.md` and update `docs/summary.md`.
+## Phase 1 — Lazy / Pocket Mode & Commitment / Calendar Catcher (Implemented in Feature 26)
+- [x] **1.1 Speaker Attribution Mode (`SpeakerLabel`)** — `OWNER` / `OTHER` / `UNENROLLED` + `classifyLabel()` in `SpeakerVerifierEngine.kt`.
+- [x] **1.2 Pure-Kotlin `CommitmentDetector.kt`** — English + Hinglish trigger phrases + deterministic `Clock`-injected relative date/time parser.
+- [x] **1.3 Encrypted `CommitmentStore.kt` (+ `NotesStore`, `MemoryStore`)** — `AliasKeyValueBackend` + `MiniJson`, capped history, `StateFlow`, v2 backup.
+- [x] **1.4 Offline Calendar & Alarm Integration (`AndroidCalendarHelper.kt`)** — Zero-permission pre-filled `CalendarContract` insert + `AlarmClock` alarm/timer intents.
+- [x] **1.5 Pocket / Lazy Mode Controls** — Toggle in **Voice Ears** + App Health battery optimization check; runs `CommitmentDetector` only on `OWNER` speech (`> 3` words).
+- [x] **1.6 Unit Tests & Docs** — `CommitmentDetectorTest.kt`, `VaultStoresTest.kt`, `LocalMcpRegistryTest.kt`, `docs/26-offline-local-mcp-vault-and-commitments.md`.
 
 ---
 
-## Phase 2 — Floating Always-On-Screen Bubble / Focus Mode (Feature 17)
-
-Goal: Gemini-style floating overlay button visible on top of any app. Touching the bubble enters **Focus Mode** (no wake word required) for fast commands or back-and-forth conversation, then drops cleanly back to **Lazy Mode**.
-
-### Detailed Tasks
-- [ ] **2.1 Manifest & Permission Flow**
-  - [ ] Add `<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />` (still **zero** network permissions).
-  - [ ] Add helper button in `MainActivity` checking `Settings.canDrawOverlays(context)` and opening `Settings.ACTION_MANAGE_OVERLAY_PERMISSION`.
-- [ ] **2.2 `FloatingBubbleService.kt` (`app/src/main/java/com/jarvis/core/service/`)**
-  - [ ] Lightweight `Service` managing a draggable `WindowManager` overlay view (`TYPE_APPLICATION_OVERLAY`).
-  - [ ] Visual states:
-    - **Idle / Lazy:** Small translucent orb (snaps to nearest screen edge).
-    - **Focus (Hold-to-Talk):** Pulsing active ring while finger is held down; releases when lifted.
-    - **Live Speech Mode (Double-tap or Tap toggle):** Stays in Focus Mode until tapped again or idle timeout (e.g., `15s` silence).
-    - **Processing / Speaking:** Distinct indicator while Whisper/Needle/Kokoro runs.
-  - [ ] Optional dismiss target (`X` zone at bottom of screen) to hide the bubble cleanly.
-  - [ ] Remember last X/Y edge position in `localStore`.
-- [ ] **2.3 Focus Mode Wiring in `VoiceForegroundService`**
-  - [ ] Add `var focusModeActive: Boolean` (with automatic expiry timer as safety net).
-  - [ ] When `focusModeActive == true`:
-    - **Bypass `WakePhraseGate`** (since the user physically tapped/held the bubble).
-    - Keep `SpeakerVerifierEngine` optional or configurable during Focus Mode (recommend keeping Lock ON for sensitive UI actions).
-    - On release (hold-to-talk), immediately flush the current VAD buffer (`vadChunker.flush()` / Silero flush) so there is zero trailing silence delay!
-- [ ] **2.4 Quick Transcript / Action Feedback Pill**
-  - [ ] Optional compact auto-dismissing overlay toast next to the bubble showing what was heard and the executed action (e.g., `Flashlight ON`, `Opened WhatsApp`, or `Voice rejected`).
-- [ ] **2.5 Lifecycle, Safety & Docs**
-  - [ ] Cleanly remove overlay view in `onDestroy()` to avoid `WindowLeaked` crashes.
-  - [ ] Add Bubble ON/OFF toggle in `MainActivity`.
-  - [ ] Document in `docs/17-floating-bubble-focus-mode.md` and update `docs/summary.md`.
+## Phase 2 — Floating Always-On-Screen Bubble / Focus Mode (Implemented in Features 20 & 25)
+- [x] **2.1 Manifest & Permission Flow** — `SYSTEM_ALERT_WINDOW` + 1-tap Overlay settings check in App Health card.
+- [x] **2.2 `FloatingBubbleService.kt`** — Idle/Listening/Recording/Speaking states, hold-to-talk, tap toggle, edge snap, persisted X/Y position, bottom `✕` drag-to-dismiss target, and `⌨` dictate badge.
+- [x] **2.3 Focus Mode Wiring in `VoiceForegroundService`** — Single-mic 15s buffer bypassing wake gate & VAD cutoffs with instant decode on release.
+- [x] **2.4 Quick Action Feedback Pill** — Auto-dismissing `FloatingBubbleService.showFeedbackPill(text)`.
+- [x] **2.5 Lifecycle, Safety & Docs** — Clean view teardown in `onDestroy()`, `docs/20-floating-focus-bubble.md`, `docs/25-dictation-persona-tts-and-bubble-polish.md`.
 
 ---
 
-## Phase 3 — Pre-Trained Indian-English / Hindi Whisper Upgrade (Feature 18)
-
-Goal: Replace generic `whisper-base` / `whisper-small` with an existing **open-source Indian-English / Hindi Whisper model** trained on hundreds of hours of Indian speech — without risking overfitting on small unlabeled WhatsApp voice notes.
-
-### Detailed Tasks
-- [ ] **3.1 Evaluate Candidate Checkpoints**
-  - [ ] Survey Hugging Face for Apache/MIT-licensed Whisper checkpoints fine-tuned on Indian English / Hindi (e.g., Common Voice IN, FLEURS, Indic / VAANI datasets).
-  - [ ] Check architecture compatibility with `sherpa-onnx` v2.0.4 (`base`/`small` encoder-decoder sizes are best for 8 GB phone CPU latency).
-- [ ] **3.2 Colab Conversion Script (`scripts/convert_hf_whisper_to_sherpa_onnx.ipynb` or `.py`)**
-  - [ ] Download selected Hugging Face Whisper checkpoint.
-  - [ ] Export encoder/decoder to ONNX (`sherpa-onnx` official export script) + apply dynamic `int8` quantization.
-  - [ ] Generate matching `*-tokens.txt` and zip strictly the 3 files (`*-encoder.int8.onnx`, `*-decoder.int8.onnx`, `*-tokens.txt`).
-  - [ ] Validate locally in Python with `sherpa-onnx` on 5–10 test audio clips before transferring to the phone.
-- [ ] **3.3 Benchmark Against Stock `whisper-base` / `whisper-small`**
-  - [ ] Test set: 20 real phone commands (English + Indian accent + Hinglish + noisy background + arm's length).
-  - [ ] Compare WER/command accuracy, decode latency (ms), and peak RAM (MB).
-  - [ ] Drop winner into `files/models/whisper/small/` (so `WhisperTierSelector` keeps `base` as low-RAM fallback).
-- [ ] **3.4 Optional Future Personal Fine-Tune (Only If Needed)**
-  - [ ] Do **not** use unlabeled WhatsApp voice notes (pseudo-labeling trap + wrong audio style).
-  - [ ] Instead, record 100–200 short commands with exact transcripts, mix with public Indian-accent data to avoid overfitting, and evaluate on held-out commands before importing.
-- [ ] **3.5 Docs**
-  - [ ] Document chosen checkpoint, license, benchmarks, and conversion steps in `docs/18-indian-english-whisper-model.md` and update `docs/summary.md`.
+## Phase 3 — Pre-Trained Indian-English / Hindi Whisper Upgrade
+- [x] **App-Side Support:** Unprefixed `encoder/decoder.int8.onnx` Whisper support (`ModelPaths`, Feature 21) + adaptive `base` ↔ `small` RAM switcher (Feature 15) + Gboard offline EN-IN/Hindi dictation pipeline (Feature 25).
+- [ ] **Optional External Benchmark (User/Colab):** Download/benchmark `ippocode/indic-asr-onnx` (`whisper-small-hi`) vs stock `whisper-base`/`small` on 20 real phone commands. *(Skipped heavy Python conversion scripts per plan.)*
 
 ---
 
-## Phase 4 — Personality, Voice & Live Speech Mode (Feature 19)
-
-Goal: Give Lili a distinct conversational voice and persona once Focus Mode and STT are rock-solid.
-
-### Detailed Tasks
-- [ ] **4.1 Kokoro TTS Voice & Speed Controls**
-  - [ ] Expose `sid` (speaker voice ID from `voices.bin`) and `speed` (`0.8x`–`1.3x`) in `KokoroTtsEngine.kt`.
-  - [ ] Add voice preview button + dropdown/chips in `MainActivity`.
-  - [ ] Persist chosen voice ID and speed in `localStore`.
-- [ ] **4.2 Persona & Response Style**
-  - [ ] Add editable system persona prompt (e.g., concise assistant, friendly buddy, Hinglish casual) with a small preset picker.
-  - [ ] Keep system prompt compact (`< 150 tokens`) to respect fallback LLM context caps.
-- [ ] **4.3 Hands-Free Conversational Loop (Focus Mode)**
-  - [ ] Pause/mute microphone capture (or rely on AEC) while `KokoroTtsEngine.speak()` is playing so Lili doesn't hear herself and trigger loops.
-  - [ ] Support simple barge-in when the user taps the floating bubble mid-speech (`ttsEngine.stop()`).
-  - [ ] Add short spoken acknowledgments for reflex actions (optional toggle: silent vs chime vs voice).
-- [ ] **4.4 Docs**
-  - [ ] Document in `docs/19-persona-voice-and-speech-mode.md` and update `docs/summary.md`.
+## Phase 4 — Personality, Voice & Live Speech Mode (Implemented in Feature 25)
+- [x] **4.1 Kokoro TTS Voice & Speed Controls** — `sid` (`0..53`), speed (`0.8x..1.3x`), preview/stop buttons, persisted in `AssistantSettingsStore`.
+- [x] **4.2 Persona & Response Style** — `CONCISE` / `BUDDY` / `HINGLISH_CASUAL` presets + editable custom override wired to `LiteRtLmEngine`.
+- [x] **4.3 Hands-Free Loop Guards** — Ambient mic mute while `KokoroTtsEngine.isSpeaking` + instant `ttsEngine.stop()` bubble-tap barge-in.
+- [x] **4.4 Docs** — `docs/25-dictation-persona-tts-and-bubble-polish.md`.
 
 ---
 
-## Phase 5 — Optional Heavy Engine: `LiteRT-LM` (`Gemma 4 E2B`) (Feature 20)
-
-Goal: Add Google AI Edge Eloquent's underlying runtime (`LiteRT-LM` + `gemma-4-E2B-it.litertlm`, ~2.58 GB) as an **optional, lazy-loaded** engine for:
-- High-accuracy Indian-English/Hinglish **dictation & filler cleanup**
-- Filling the **Deep Brain fallback** slot (solving `NO_FALLBACK_MODEL`)
-
-### Detailed Tasks
-- [ ] Check latest `LiteRT-LM` Android AAR compatibility and **verify zero `INTERNET` permission** via `aapt dump permissions`.
-- [ ] Add `litert/` model subdir in `ModelPaths.kt` + importer support for `.litertlm`.
-- [ ] Enforce strict RAM headroom gating (load only when free RAM allows; auto-unload after 60s idle or `onTrimMemory`).
-- [ ] Keep `Silero VAD + Whisper base/small + WeSpeaker + <1 ms reflex` as the primary fast command path.
-- [ ] Document in `docs/20-optional-litert-lm-gemma4.md` and update `docs/summary.md`.
+## Phase 5 — `LiteRT-LM` (`Gemma 4 E2B`) Deep Brain & Cleanup (Implemented in Features 22, 25 & 26)
+- [x] Pinned `litertlm-android:0.18.0` (Java 21 bytecode, Kotlin `2.4.0`, zero permissions in AAR manifest).
+- [x] `files/models/litert/` `.litertlm` importer routing + 1-tap Folder Import.
+- [x] Strict RAM headroom gating + manual/trim unload + single-thread owner lifecycle.
+- [x] Multi-turn `chat()`, `cleanAndInterpret()`, `draftReplyIfLoaded()`, persona & Vault memory context injection.
+- [x] Dictate & Clean overlay (`DictateActivity`) with instant offline fallback when unloaded.
 
 ---
 
-## Phase 6 — Stability, Cleanup & Hardening (Ongoing)
-
-- [ ] **Mirage Vision Tuning:** Once `Raw Mirage:` output is shared from the phone, tune confidence threshold / frame resize / prompt formatting if objects are still missed.
-- [ ] **Alias Management UI:** Add delete button per saved alias in **Deep Brain & Dialect Memory** card (+ optional JSON export/import).
-- [ ] **CI Workflow Maintenance:** Upgrade GitHub Actions pinned to Node 20 (`actions/checkout@v4`, `actions/setup-java@v4` → `v5`, `upload-artifact@v4`, `setup-gradle@v4`, `action-gh-release@v2`).
-- [ ] **End-to-End Airplane Mode & Soak Test (`plan.md`):**
-  - [ ] Full voice → Whisper → Needle/Reflex → Action / Mirage → Kokoro test with Wi-Fi and mobile data OFF.
-  - [ ] `PackageGuard` safety verification inside banking/UPI/password manager apps.
-  - [ ] 30-minute Pocket Mode battery & RAM soak test (`Native RSS` stable, no leaks, no kills).
+## Phase 6 — Stability, Cleanup & Single-App Online MCP (Implemented in Features 23, 24 & 27)
+- [x] **Persistent Signing & Lag Fixes (Feature 23):** Explicit `signingConfigs.debug` + `-PdebugKeystorePath` + `apksigner` SHA-256 verification; `HandlerThread` pruning + `450 ms` throttling + async `initializeModels`.
+- [x] **Alias Management & Backup/Restore v2 (Features 23 & 26):** Delete buttons per alias + SAF JSON backup/restore covering voiceprint, aliases, VIP, Vault, persona, and Kokoro voice/speed.
+- [x] **Smart Notification Inbox & Widget (Feature 24):** `LiliNotificationListenerService` (`PackageGuard` + OTP filter), `RemoteInput`, heads-up banner, `AppWidgetProvider`, VIP reminders.
+- [x] **Single-App Online MCP, Default OFF (Feature 27):** Master toggle (default `OFF`), per-call Approve/Deny, pure `HttpURLConnection`, HTTPS-only, SSRF host blocking, DuckDuckGo search, Web Fetch, Google Workspace OAuth Client ID scaffold (no hardcoded secrets).
+- [x] **CI Workflow Maintenance (Feature 27):** Upgraded to Node 24-native actions (`checkout@v7`, `setup-java@v6`, `setup-android@v4`, `setup-gradle@v6`, `upload-artifact@v7`, `action-gh-release@v3`) + strict permission & zero-analytics dependency audit.
+- [ ] **Mirage Vision Tuning (Blocked on user input):** Waiting for on-device `Raw Mirage:` readout.
+- [ ] **End-to-End On-Device Soak Test:** Execute Phase 0 checklist on physical device.
 
 ---
 
-## Completed Baseline (`build-1` → `build-18`)
+## Completed Features Index (`01` → `27`)
 
 | # | Feature | Doc |
 | :--- | :--- | :--- |
@@ -224,3 +130,6 @@ Goal: Add Google AI Edge Eloquent's underlying runtime (`LiteRT-LM` + `gemma-4-E
 | 22 | Offline Deep Brain via `LiteRT-LM` (`Gemma 4 E2B`) + Chat & Cleanup | [`docs/22-litert-lm-deep-brain-chat.md`](docs/22-litert-lm-deep-brain-chat.md) |
 | 23 | Real Signing Fix, Lag Elimination, Backup/Restore & 1-Tap Folder Import | [`docs/23-signing-fix-lag-and-backup.md`](docs/23-signing-fix-lag-and-backup.md) |
 | 24 | Smart Notification Inbox, `RemoteInput` Quick-Reply, VIP Reminders & Widget | [`docs/24-smart-notification-inbox-and-widget.md`](docs/24-smart-notification-inbox-and-widget.md) |
+| 25 | Keyboard-Mic Dictation, Persona & Kokoro Picker, Bubble Polish & App Health | [`docs/25-dictation-persona-tts-and-bubble-polish.md`](docs/25-dictation-persona-tts-and-bubble-polish.md) |
+| 26 | Offline Local MCP Vault, Commitments, Pocket Mode & Backup v2 (**Final Air-Gapped**) | [`docs/26-offline-local-mcp-vault-and-commitments.md`](docs/26-offline-local-mcp-vault-and-commitments.md) |
+| 27 | Single-App Online MCP (Default OFF, Approval-Gated) & Phase 6 Cleanup | [`docs/27-online-mcp-and-phase6-cleanup.md`](docs/27-online-mcp-and-phase6-cleanup.md) |

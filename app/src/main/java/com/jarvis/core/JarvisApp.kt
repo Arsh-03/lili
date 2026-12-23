@@ -89,6 +89,12 @@ class JarvisApp : Application() {
     lateinit var localMcpRegistry: com.jarvis.core.vault.LocalMcpRegistry
         private set
 
+    lateinit var onlineConfig: com.jarvis.core.online.OnlineMcpConfigStore
+        private set
+
+    lateinit var onlineMcpClient: com.jarvis.core.online.OnlineMcpClient
+        private set
+
     /** Hooks overridden by Feature 26 Vault stores; fallback persists safely in encrypted localStore. */
     @Volatile
     var onSaveDictatedNote: ((String) -> String)? = null
@@ -117,6 +123,8 @@ class JarvisApp : Application() {
 
         val kvBackend = SharedPrefsKeyValueBackend(localStore)
         assistantSettings = com.jarvis.core.storage.AssistantSettingsStore(kvBackend)
+        onlineConfig = com.jarvis.core.online.OnlineMcpConfigStore(kvBackend)
+        onlineMcpClient = com.jarvis.core.online.OnlineMcpClient(onlineConfig)
         inboxStore = com.jarvis.core.notifications.NotificationInboxStore(kvBackend)
         notesStore = com.jarvis.core.vault.NotesStore(kvBackend)
         memoryStore = com.jarvis.core.vault.MemoryStore(kvBackend)
