@@ -97,6 +97,8 @@ class DialectNormalizer(
 
     fun learnedAliasCount(): Int = learnedAliases.size
 
+    fun listAliases(): Map<String, String> = learnedAliases.toSortedMap()
+
     companion object {
         private val MULTI_SPACE = Regex("\\s+")
         private val EDGE_PUNCT = Regex("^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$")

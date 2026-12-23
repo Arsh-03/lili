@@ -1,0 +1,146 @@
+package com.jarvis.core
+
+import com.jarvis.core.agent.AgentLoopController
+import com.jarvis.core.agent.ConfidenceRouter
+import com.jarvis.core.agent.DialectNormalizer
+import com.jarvis.core.agent.ToolActionHandler
+import com.jarvis.core.agent.ToolExecutionResult
+import com.jarvis.core.agent.ToolExecutor
+import com.jarvis.core.agent.ToolRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class AgentLoopControllerTest {
+    private class FakeHandler : ToolActionHandler {
+        val executed = mutableListOf<String>()
+
+        override fun launchApp(packageName: String) = record(ToolRegistry.LAUNCH_APP, packageName)
+        override fun clickNode(id: Int) = record(ToolRegistry.CLICK_NODE, "$id")
+        override fun clickXy(x: Float, y: Float) = record(ToolRegistry.CLICK_XY, "$x,$y")
+        override fun inputText(id: Int, text: String) = record(ToolRegistry.INPUT_TEXT, "$id:$text")
+        override fun scrollScreen(direction: String) = record(ToolRegistry.SCROLL_SCREEN, direction)
+        override fun inspectCamera(query: String) = record(ToolRegistry.INSPECT_CAMERA, query)
+        override fun toggleSystem(setting: String, state: String) = record(ToolRegistry.TOGGLE_SYSTEM, "$setting=$state")
+
+        private fun record(tool: String, arg: String): ToolExecutionResult {
+            executed.add("$tool($arg)")
+            return ToolExecutionResult(true, tool, "done $arg")
+        }
+    }
+
+    @Test
+    fun normalizesDialectAndAutoExecutesHighConfidenceCall() {
+        val handler = FakeHandler()
+        var seenTranscript = ""
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { transcript, _, _ ->
+                seenTranscript = transcript
+                """{"function_calls":[{"name":"toggle_system","arguments":{"setting":"flashlight","state":"on"}}],"confidence":0.92}"""
+            },
+            getScreenSnapshot = { "com.android.launcher" to "[]" }
+        )
+
+        val state = controller.processCommand("torch on kar")
+        assertEquals("turn on flashlight", seenTranscript)
+        assertTrue(state.lastDecision.startsWith("AUTO_EXECUTE"))
+        assertEquals(listOf("toggle_system(flashlight=on)"), handler.executed)
+    }
+
+    @Test
+    fun mediumConfidenceWaitsForConfirmOrCancelInDialect() {
+        val handler = FakeHandler()
+        val spokenPrompts = mutableListOf<String>()
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { _, _, _ ->
+                """{"function_calls":[{"name":"scroll_screen","arguments":{"direction":"down"}}],"confidence":0.55}"""
+            },
+            getScreenSnapshot = { "com.android.settings" to "[]" },
+            onSpeakPrompt = { spokenPrompts.add(it) }
+        )
+
+        val pending = controller.processCommand("scroll down")
+        assertTrue(pending.lastDecision.startsWith("CONFIRM"))
+        assertNotNull(pending.pendingPrompt)
+        assertEquals(1, spokenPrompts.size)
+        assertTrue(handler.executed.isEmpty())
+
+        // Unrelated utterance keeps confirmation pending without executing.
+        val retry = controller.processCommand("hmm maybe")
+        assertEquals("CONFIRM_RETRY", retry.lastDecision)
+        assertNotNull(retry.pendingPrompt)
+        assertTrue(handler.executed.isEmpty())
+
+        // Belgaum Hindi affirmative executes pending tool.
+        val confirmed = controller.processCommand("haan")
+        assertTrue(confirmed.lastDecision.startsWith("CONFIRMED"))
+        assertNull(confirmed.pendingPrompt)
+        assertEquals(listOf("scroll_screen(down)"), handler.executed)
+
+        // Start another pending call and cancel with Marathi negative.
+        controller.processCommand("scroll down")
+        val cancelled = controller.processCommand("nako")
+        assertEquals("CANCELLED", cancelled.lastDecision)
+        assertNull(cancelled.pendingPrompt)
+        assertEquals(1, handler.executed.size)
+    }
+
+    @Test
+    fun blocksSensitivePackagesBeforeExecutionAndFallsBackOnLowConfidence() {
+        val handler = FakeHandler()
+        var currentPkg = "com.phonepe.app"
+        var responseJson = """{"function_calls":[{"name":"click_node","arguments":{"id":1}}],"confidence":0.99}"""
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { _, _, _ -> responseJson },
+            getScreenSnapshot = { currentPkg to """[[1,"Pay","button",100,200]]""" }
+        )
+
+        val blocked = controller.processCommand("click pay")
+        assertTrue(blocked.lastDecision.startsWith("BLOCKED"))
+        assertTrue(handler.executed.isEmpty())
+
+        currentPkg = "com.android.settings"
+        responseJson = """{"function_calls":[],"confidence":0.10}"""
+        val fallback = controller.processCommand("what is the weather")
+        assertTrue(fallback.lastDecision.startsWith("FALLBACK"))
+        assertTrue(handler.executed.isEmpty())
+    }
+
+    @Test
+    fun invokesFallbackCallbackAndFormatsResult() {
+        val handler = FakeHandler()
+        var fallbackInput = ""
+        var replyJson = """{"text":"Today feels warm and clear."}"""
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { _, _, _ -> """{"function_calls":[],"confidence":0.05}""" },
+            getScreenSnapshot = { "com.android.launcher" to "[]" },
+            onFallback = { _, normalized, _ ->
+                fallbackInput = normalized
+                replyJson
+            }
+        )
+
+        val okState = controller.processCommand("tell me a short joke")
+        assertEquals("tell me a short joke", fallbackInput)
+        assertTrue(okState.lastDecision.startsWith("FALLBACK"))
+        assertEquals("Today feels warm and clear.", okState.lastActionResult)
+
+        replyJson = """{"ok":false,"error_code":"LOW_MEMORY_HEADROOM","message":"Insufficient RAM"}"""
+        val errState = controller.processCommand("explain quantum physics")
+        assertEquals("LOW_MEMORY_HEADROOM: Insufficient RAM", errState.lastActionResult)
+    }
+}

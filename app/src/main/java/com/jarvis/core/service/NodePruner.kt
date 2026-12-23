@@ -16,7 +16,8 @@ data class PrunedNode(
     val label: String,
     val role: String,
     val cx: Int,
-    val cy: Int
+    val cy: Int,
+    val sourceIndex: Int = -1
 )
 
 data class PrunedScreen(
@@ -41,7 +42,7 @@ object NodePruner {
         sb.append('[')
 
         var nextId = 1
-        for (node in rawNodes) {
+        for ((index, node) in rawNodes.withIndex()) {
             val cleanLabel = sanitize(node.label)
             // Keep interactive nodes or meaningfully labeled text elements only.
             if (!node.isInteractive && cleanLabel.isEmpty()) continue
@@ -67,7 +68,7 @@ object NodePruner {
             if (sb.length + entry.length + 1 > MAX_JSON_CHARS) break
 
             sb.append(entry)
-            emitted.add(PrunedNode(nextId, truncatedLabel, roleShort, node.cx, node.cy))
+            emitted.add(PrunedNode(nextId, truncatedLabel, roleShort, node.cx, node.cy, sourceIndex = index))
             nextId++
         }
 

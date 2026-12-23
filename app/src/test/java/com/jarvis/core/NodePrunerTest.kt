@@ -17,6 +17,8 @@ class NodePrunerTest {
         val pruned = NodePruner.prune(raw)
         assertEquals(2, pruned.nodes.size)
         assertEquals("Open Settings", pruned.nodes[0].label)
+        assertEquals(1, pruned.nodes[0].sourceIndex)
+        assertEquals(2, pruned.nodes[1].sourceIndex)
         assertTrue(pruned.estimatedTokens <= NodePruner.MAX_TOKENS)
     }
 

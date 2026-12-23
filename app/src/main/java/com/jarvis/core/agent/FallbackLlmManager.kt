@@ -1,7 +1,9 @@
 package com.jarvis.core.agent
 
 import com.jarvis.core.native.NativeBridge
+import com.jarvis.core.storage.ModelPaths
 import com.jarvis.core.vision.CameraSessionController
+import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -23,9 +25,12 @@ data class FallbackConfig(
     val idleUnloadMs: Long = 60_000L
 ) {
     companion object {
-        // Default: Qwen 3.5-2B int4 for best headroom on 8 GB physical RAM.
-        // Swap path to /sdcard/JarvisModels/fallback/gemma4-e2b-int4.cact without rebuilding.
+        // Legacy fallback constant kept for backwards compatibility in JVM tests.
+        // On Android, pass defaultModelPath(context.filesDir) to avoid scoped-storage blocks.
         const val DEFAULT_MODEL_PATH = "/sdcard/JarvisModels/fallback/qwen3.5-2b-int4.cact"
+
+        fun defaultModelPath(filesDir: File): String =
+            ModelPaths.defaultFallbackModelFile(filesDir).absolutePath
 
         // Compact multilingual system hint kept short for the 2,048-token cap.
         const val DIALECT_SYSTEM_PROMPT =

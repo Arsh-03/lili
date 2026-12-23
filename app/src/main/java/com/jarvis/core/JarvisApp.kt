@@ -1,12 +1,38 @@
 package com.jarvis.core
 
+import android.Manifest
 import android.app.Application
 import android.content.ComponentCallbacks2
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import androidx.core.content.ContextCompat
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import com.jarvis.core.agent.AgentLoopController
+import com.jarvis.core.agent.AndroidToolActionHandler
+import com.jarvis.core.agent.ConfidenceRouter
+import com.jarvis.core.agent.DialectNormalizer
+import com.jarvis.core.agent.FallbackConfig
+import com.jarvis.core.agent.FallbackLlmManager
+import com.jarvis.core.agent.PrefixedAliasStore
+import com.jarvis.core.agent.SharedPrefsKeyValueBackend
+import com.jarvis.core.agent.ToolExecutionResult
+import com.jarvis.core.agent.ToolExecutor
+import com.jarvis.core.agent.ToolRegistry
+import com.jarvis.core.audio.KokoroTtsEngine
+import com.jarvis.core.audio.TtsAvailability
 import com.jarvis.core.memory.MemoryMonitor
 import com.jarvis.core.native.NativeBridge
+import com.jarvis.core.service.JarvisAccessibilityService
+import com.jarvis.core.service.VoiceForegroundService
+import com.jarvis.core.storage.ModelPaths
+import com.jarvis.core.vision.MirageController
+import com.jarvis.core.vision.RgbaFrameUtils
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 
 class JarvisApp : Application() {
     lateinit var memoryMonitor: MemoryMonitor
@@ -15,12 +41,122 @@ class JarvisApp : Application() {
     lateinit var localStore: SharedPreferences
         private set
 
+    lateinit var ttsEngine: KokoroTtsEngine
+        private set
+
+    lateinit var mirageController: MirageController
+        private set
+
+    lateinit var dialectNormalizer: DialectNormalizer
+        private set
+
+    lateinit var fallbackManager: FallbackLlmManager
+        private set
+
+    lateinit var agentController: AgentLoopController
+        private set
+
+    val agentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
     override fun onCreate() {
         super.onCreate()
         instance = this
+        ModelPaths.ensureDirectories(filesDir)
         memoryMonitor = MemoryMonitor(this)
         localStore = createEncryptedLocalStore()
         memoryMonitor.refresh()
+
+        ttsEngine = KokoroTtsEngine(this, ModelPaths.kokoroDir(filesDir))
+        mirageController = MirageController(this)
+
+        val aliasStore = PrefixedAliasStore(SharedPrefsKeyValueBackend(localStore))
+        dialectNormalizer = DialectNormalizer(store = aliasStore)
+
+        fallbackManager = FallbackLlmManager(
+            cameraController = mirageController,
+            hasMemoryHeadroom = { memoryMonitor.refresh().canLoadFallbackModel() },
+            config = FallbackConfig(modelPath = resolveFallbackModelPath()),
+            scope = agentScope,
+            dialectNormalizer = dialectNormalizer
+        )
+
+        val actionHandler = AndroidToolActionHandler(
+            context = this,
+            onInspectCamera = { query -> runMirageInspect(query) }
+        )
+        agentController = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = dialectNormalizer,
+            executor = ToolExecutor(actionHandler),
+            routeWithModel = { transcript, screenJson, toolsJson ->
+                if (!NativeBridge.isLibraryLoaded()) {
+                    """{"ok":false,"error_code":"ENGINE_NOT_LINKED","message":"libjarvis_jni.so not loaded."}"""
+                } else {
+                    NativeBridge.routeCommand(transcript, screenJson, toolsJson)
+                }
+            },
+            getScreenSnapshot = {
+                val svc = JarvisAccessibilityService.instance
+                if (svc != null) {
+                    val pkg = svc.getCurrentPackage()
+                    val screen = svc.captureAndPruneCurrentScreen(pkg)
+                    pkg to screen.json
+                } else {
+                    val snapshot = JarvisAccessibilityService.state.value
+                    snapshot.activePackage to snapshot.screenJson
+                }
+            },
+            onSpeakPrompt = { prompt ->
+                agentScope.launch { ttsEngine.speak(prompt) }
+            },
+            onFallback = { _, normalized, _ ->
+                runFallback(normalized)
+            }
+        )
+
+        VoiceForegroundService.dialectNormalizer = dialectNormalizer
+        VoiceForegroundService.onTranscript = { normalized ->
+            agentScope.launch {
+                agentController.processCommand(normalized, alreadyNormalized = true)
+            }
+        }
+    }
+
+    fun resolveFallbackModelPath(): String {
+        val dir = ModelPaths.fallbackDir(filesDir)
+        val firstCact = dir.listFiles()
+            ?.firstOrNull { it.isFile && it.name.endsWith(".cact", ignoreCase = true) }
+        return (firstCact ?: ModelPaths.defaultFallbackModelFile(filesDir)).absolutePath
+    }
+
+    private fun runFallback(prompt: String): String {
+        return runBlocking {
+            fallbackManager.generate(prompt)
+        }
+    }
+
+    private fun runMirageInspect(query: String): ToolExecutionResult {
+        val hasCamera = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCamera) {
+            return ToolExecutionResult(
+                false,
+                ToolRegistry.INSPECT_CAMERA,
+                "CAMERA permission not granted. Tap Grant Perms first."
+            )
+        }
+
+        val rawJson = runBlocking {
+            mirageController.inspectOnce(query)
+        }
+        val summary = RgbaFrameUtils.summarizeMirageJson(rawJson)
+        val ok = !rawJson.contains("\"ok\":false") && !rawJson.contains("\"error_code\"")
+        if (ok && summary.isNotBlank() && ttsEngine.getAvailability() == TtsAvailability.READY) {
+            agentScope.launch { ttsEngine.speak(summary) }
+        }
+        return ToolExecutionResult(ok, ToolRegistry.INSPECT_CAMERA, summary)
     }
 
     override fun onTrimMemory(level: Int) {

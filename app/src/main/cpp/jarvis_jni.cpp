@@ -28,6 +28,7 @@ bool g_whistle_loaded = false;
 bool g_mirage_loaded = false;
 bool g_needle_loaded = false;
 bool g_needle_initialized = false;
+std::string g_models_dir;
 #endif
 bool g_fallback_loaded = false;
 
@@ -171,6 +172,7 @@ Java_com_jarvis_core_native_NativeBridge_initModels(
     const bool has_needle  = file_exists(needle_path);
 
 #if JARVIS_HAS_CACTUS
+    g_models_dir = dir;
     cactus_set_threads(4);
     std::string last_err;
 
@@ -496,10 +498,44 @@ Java_com_jarvis_core_native_NativeBridge_generateFallback(
 JNIEXPORT jboolean JNICALL
 Java_com_jarvis_core_native_NativeBridge_unloadFallbackModel(JNIEnv* /*env*/, jobject /*thiz*/) {
     std::lock_guard<std::mutex> lock(g_mutex);
+    const bool was_fallback_loaded = g_fallback_loaded;
 #if JARVIS_HAS_CACTUS
     cactus_reset();
-#endif
     g_fallback_loaded = false;
+    g_needle_initialized = false;
+
+    if (!g_models_dir.empty()) {
+        const int mask = cactus_models();
+        std::string err;
+
+        const std::string whistle_path = g_models_dir + "/whistle.cact";
+        if ((mask & CACTUS_SPEECH) == 0 && file_exists(whistle_path)) {
+            g_whistle_loaded = load_cact_file_mmap(whistle_path, err);
+            if (!g_whistle_loaded) LOGW("whistle reload after reset failed: %s", err.c_str());
+        } else {
+            g_whistle_loaded = ((mask & CACTUS_SPEECH) != 0);
+        }
+
+        const std::string mirage_path = g_models_dir + "/mirage.cact";
+        if ((mask & CACTUS_VISION) == 0 && file_exists(mirage_path)) {
+            g_mirage_loaded = load_cact_file_mmap(mirage_path, err);
+            if (!g_mirage_loaded) LOGW("mirage reload after reset failed: %s", err.c_str());
+        } else {
+            g_mirage_loaded = ((mask & CACTUS_VISION) != 0);
+        }
+
+        const std::string needle_path = g_models_dir + "/needle3.cact";
+        if ((was_fallback_loaded || (mask & CACTUS_TEXT) == 0) && file_exists(needle_path)) {
+            g_needle_loaded = load_cact_file_mmap(needle_path, err);
+            if (!g_needle_loaded) LOGW("needle3 reload after reset failed: %s", err.c_str());
+        } else {
+            g_needle_loaded = ((mask & CACTUS_TEXT) != 0);
+        }
+    }
+#else
+    (void)was_fallback_loaded;
+    g_fallback_loaded = false;
+#endif
     return JNI_TRUE;
 }
 

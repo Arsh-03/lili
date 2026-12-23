@@ -1,0 +1,24 @@
+# Lili Implementation Summary
+
+Living changelog of features implemented on top of the initial air-gapped Cactus v4 scaffold (`NO INTERNET PERMISSION`, `arm64-v8a`, `CACTUS_TELEMETRY=0`).
+
+## Current Device Baseline
+- **Cactus v4 Engine:** Linked (`libcactus.a` 4.2.2) and reporting `READY`.
+- **Resident `.cact` Models:** `whistle.cact`, `mirage.cact`, and `needle3.cact` imported and loaded (`file=true, loaded=true`).
+- **Sherpa-ONNX AAR:** Bundled (`Kokoro TTS` currently reports `MISSING_KOKORO_MODEL_FILES`, awaiting model files and app-private storage migration).
+- **Accessibility Service:** Connected with `PackageGuard` active.
+
+## Implemented Features
+
+| # | Feature | Doc | Status | Summary |
+| :--- | :--- | :--- | :--- | :--- |
+| 01 | Core Voice -> Action Loop (Needle 3 -> Hands) | [01-voice-action-loop.md](01-voice-action-loop.md) | Implemented | Fixed `nodeMap` alignment & thread-safety bug, added pure-Kotlin `NeedleResponseParser` + `ToolExecutor` + `AgentLoopController`, wired `VoiceForegroundService.onTranscript` and `AndroidToolActionHandler`, added interactive command card & normalized transcript display in `MainActivity`, and added 8 new JVM unit tests. |
+| 02 | Offline Storage Migration & Kokoro TTS | [02-kokoro-tts-and-storage.md](02-kokoro-tts-and-storage.md) | Implemented | Migrated model storage to app-private `files/models/` via `ModelPaths`, added zip-slip-safe `ModelImporter` (`.cact`, fallback `.cact`, `.onnx`, Kokoro `.zip`), fixed 3 `sherpa-onnx` v2.0.4 reflection API bugs in `KokoroTtsEngine`, wired `AgentLoopController.onSpeakPrompt` + **Test Kokoro Speak** button, updated `fetch_offline_bundle.*`, and added 3 JVM unit tests. |
+| 03 | Camera / Mirage Vision Integration | [03-mirage-vision.md](03-mirage-vision.md) | Implemented | Added pure-Kotlin `RgbaFrameUtils` (stride-safe packing, rotation, JSON summarizer), upgraded `MirageController` with throttled live mode, one-shot `inspectOnce()`, and synchronous `closeCameraSession()` handoff, wired `inspect_camera` in `JarvisApp` (+ optional Kokoro readout), added **Vision Eyes (Mirage 2-bit)** card in `MainActivity`, and added 3 JVM unit tests. |
+| 04 | Deep Brain Fallback & Persistent Dialect Learning | [04-fallback-and-dialect-memory.md](04-fallback-and-dialect-memory.md) | Implemented | Fixed `unloadFallbackModel()` in `jarvis_jni.cpp` to restore `needle3.cact` (+ any cleared resident model) after `cactus_reset()`, added `PrefixedAliasStore` backed by encrypted `JarvisApp.localStore`, wired `FallbackLlmManager` into `AgentLoopController.onFallback`, added **Deep Brain & Dialect Memory** card in `MainActivity`, and added 2 JVM unit tests. |
+
+## Next Step: CI Build & On-Device Verification
+All 4 planned features are implemented and documented. Commit & push to GitHub to trigger `build-apk.yml` (runs all JVM unit tests, compiles `libjarvis_jni.so` + `arm64-v8a` APK, verifies zero network permissions via `aapt`, and publishes a new Release APK), then run the on-device checks from `plan.md`:
+- **Airplane Mode Test:** Voice -> Needle 3 -> action / Mirage -> Kokoro loop with Wi-Fi and mobile data off.
+- **Safety Gate Test:** Verify `PackageGuard` refuses reads/taps inside sensitive packages.
+- **Memory Stability Test:** Confirm resident RSS stays `< 200 MB` and fallback unloads cleanly after 60s idle.

@@ -1,6 +1,7 @@
 package com.jarvis.core.vision
 
 import android.content.Context
+import android.os.Looper
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
@@ -8,15 +9,25 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.LifecycleOwner
 import com.jarvis.core.native.NativeBridge
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
+import kotlin.coroutines.resume
 
 data class CameraSessionState(
     val isActive: Boolean = false,
+    val isAnalyzing: Boolean = false,
+    val lastQuery: String = MirageController.DEFAULT_QUERY,
+    val lastSummary: String = "",
     val lastResultJson: String = "",
     val lastError: String? = null
 )
@@ -32,13 +43,19 @@ interface CameraSessionController {
 
 /**
  * Binds CameraX ImageAnalysis to Mirage (~22 MB, 2-bit vision model via JNI).
- * Always releases the CameraX ISP session (400-700 MB RAM) before FallbackLlmManager loads.
+ * - Packs RGBA frames stride-safely and rotates them upright for accurate OCR/grounding.
+ * - Throttles live mode so native g_mutex stays responsive for speech/routing.
+ * - Supports one-shot `inspectOnce()` that immediately releases CameraX ISP RAM afterward.
+ * - Ensures `closeCameraSession()` waits for main-thread `unbindAll()` before returning.
  */
 class MirageController(
-    private val context: Context
+    private val context: Context,
+    private val minIntervalMs: Long = 1_500L
 ) : CameraSessionController {
     private val mutex = Mutex()
     private val analysisExecutor = Executors.newSingleThreadExecutor()
+    private val lastAnalyzeAtMs = AtomicLong(0L)
+    private val pendingOneShot = AtomicReference<CompletableDeferred<String>?>(null)
 
     @Volatile
     private var cameraProvider: ProcessCameraProvider? = null
@@ -47,15 +64,30 @@ class MirageController(
     private var active: Boolean = false
 
     @Volatile
-    private var currentQuery: String = "Describe objects and visible text."
+    private var currentQuery: String = DEFAULT_QUERY
+
+    @Volatile
+    private var attachedOwner: WeakReference<LifecycleOwner>? = null
 
     private val _state = MutableStateFlow(CameraSessionState())
     val state: StateFlow<CameraSessionState> = _state.asStateFlow()
 
     override fun isCameraActive(): Boolean = active
 
+    fun attachLifecycleOwner(owner: LifecycleOwner) {
+        attachedOwner = WeakReference(owner)
+    }
+
+    fun detachLifecycleOwner(owner: LifecycleOwner) {
+        if (attachedOwner?.get() === owner) {
+            attachedOwner = null
+        }
+    }
+
+    fun getAttachedLifecycleOwner(): LifecycleOwner? = attachedOwner?.get()
+
     fun startSession(lifecycleOwner: LifecycleOwner, query: String = currentQuery) {
-        currentQuery = query
+        currentQuery = query.trim().ifEmpty { DEFAULT_QUERY }
         val future = ProcessCameraProvider.getInstance(context)
         future.addListener({
             try {
@@ -77,57 +109,167 @@ class MirageController(
                     analysis
                 )
                 active = true
-                _state.value = CameraSessionState(isActive = true)
+                _state.value = _state.value.copy(
+                    isActive = true,
+                    lastQuery = currentQuery,
+                    lastError = null
+                )
             } catch (t: Throwable) {
                 active = false
-                _state.value = CameraSessionState(
+                val msg = t.message ?: "CameraX bind failed."
+                _state.value = _state.value.copy(
                     isActive = false,
-                    lastError = t.message ?: "CameraX bind failed."
+                    isAnalyzing = false,
+                    lastError = msg
+                )
+                pendingOneShot.getAndSet(null)?.complete(
+                    """{"ok":false,"error_code":"CAMERA_BIND_FAILED","message":"${msg.replace("\"", "'")}"}"""
                 )
             }
         }, ContextCompat.getMainExecutor(context))
     }
 
     /**
-     * Sequential Camera Handoff gate: unbinds CameraX synchronously under a mutex
-     * so Camera ISP RAM never overlaps with FallbackLlmManager.
+     * Captures and analyzes a single upright camera frame via Mirage.
+     * If live vision was stopped, binds briefly to [lifecycleOwner] and releases ISP RAM afterward.
+     */
+    suspend fun inspectOnce(
+        query: String = DEFAULT_QUERY,
+        lifecycleOwner: LifecycleOwner? = getAttachedLifecycleOwner(),
+        timeoutMs: Long = 8_000L
+    ): String {
+        val cleanQuery = query.trim().ifEmpty { DEFAULT_QUERY }
+        currentQuery = cleanQuery
+
+        if (!NativeBridge.isLibraryLoaded()) {
+            val err = """{"ok":false,"error_code":"ENGINE_NOT_LINKED","message":"libjarvis_jni.so is not loaded."}"""
+            _state.value = _state.value.copy(lastError = "libjarvis_jni.so is not loaded.", lastSummary = RgbaFrameUtils.summarizeMirageJson(err))
+            return err
+        }
+
+        val wasActive = active
+        if (!wasActive && lifecycleOwner == null) {
+            val err = """{"ok":false,"error_code":"NO_LIFECYCLE","message":"Open Lili to capture a camera frame with Mirage."}"""
+            _state.value = _state.value.copy(lastError = "Open Lili to capture a camera frame.", lastSummary = RgbaFrameUtils.summarizeMirageJson(err))
+            return err
+        }
+
+        val deferred = CompletableDeferred<String>()
+        pendingOneShot.getAndSet(deferred)?.cancel()
+
+        if (!wasActive && lifecycleOwner != null) {
+            startSession(lifecycleOwner, cleanQuery)
+        }
+
+        return try {
+            withTimeoutOrNull(timeoutMs) { deferred.await() }
+                ?: """{"ok":false,"error_code":"VISION_TIMEOUT","message":"Timed out waiting for camera frame."}"""
+                    .also { timeoutJson ->
+                        _state.value = _state.value.copy(
+                            lastError = "Timed out waiting for camera frame.",
+                            lastSummary = RgbaFrameUtils.summarizeMirageJson(timeoutJson)
+                        )
+                    }
+        } finally {
+            pendingOneShot.compareAndSet(deferred, null)
+            if (!wasActive) {
+                closeCameraSession()
+            }
+        }
+    }
+
+    /**
+     * Sequential Camera Handoff gate: waits for main-thread `unbindAll()` to finish
+     * so Camera ISP RAM (400-700 MB) never overlaps with FallbackLlmManager.
      */
     override suspend fun closeCameraSession() = mutex.withLock {
+        pendingOneShot.getAndSet(null)?.cancel()
         val provider = cameraProvider
         if (provider != null) {
-            ContextCompat.getMainExecutor(context).execute {
+            if (Looper.myLooper() == Looper.getMainLooper()) {
                 try {
                     provider.unbindAll()
                 } catch (_: Throwable) {
                     // Safe teardown.
                 }
+            } else {
+                suspendCancellableCoroutine { cont ->
+                    ContextCompat.getMainExecutor(context).execute {
+                        try {
+                            provider.unbindAll()
+                        } catch (_: Throwable) {
+                            // Safe teardown.
+                        } finally {
+                            if (cont.isActive) cont.resume(Unit)
+                        }
+                    }
+                }
             }
         }
         active = false
-        _state.value = _state.value.copy(isActive = false)
+        _state.value = _state.value.copy(isActive = false, isAnalyzing = false)
     }
 
     private fun analyzeProxy(image: ImageProxy) {
         try {
-            if (!NativeBridge.isLibraryLoaded()) {
-                _state.value = _state.value.copy(
-                    lastError = "libjarvis_jni.so is not loaded."
-                )
+            val oneShot = pendingOneShot.get()
+            val now = System.currentTimeMillis()
+            if (oneShot == null && now - lastAnalyzeAtMs.get() < minIntervalMs) {
                 return
             }
-            val buffer = image.planes[0].buffer
-            val bytes = ByteArray(buffer.remaining())
-            buffer.get(bytes)
 
-            val resultJson = NativeBridge.analyzeFrame(
-                rgbaBytes = bytes,
+            if (!NativeBridge.isLibraryLoaded()) {
+                val err = """{"ok":false,"error_code":"ENGINE_NOT_LINKED","message":"libjarvis_jni.so is not loaded."}"""
+                _state.value = _state.value.copy(lastError = "libjarvis_jni.so is not loaded.")
+                pendingOneShot.getAndSet(null)?.complete(err)
+                return
+            }
+
+            lastAnalyzeAtMs.set(now)
+            _state.value = _state.value.copy(isAnalyzing = true)
+
+            val plane = image.planes[0]
+            val buffer = plane.buffer
+            buffer.rewind()
+            val rawBytes = ByteArray(buffer.remaining())
+            buffer.get(rawBytes)
+
+            val packed = RgbaFrameUtils.packRgbaTightly(
+                src = rawBytes,
                 width = image.width,
                 height = image.height,
-                query = currentQuery
+                rowStride = plane.rowStride,
+                pixelStride = plane.pixelStride
             )
-            _state.value = _state.value.copy(lastResultJson = resultJson, lastError = null)
+            val upright = RgbaFrameUtils.rotateRgba(
+                src = packed,
+                width = image.width,
+                height = image.height,
+                rotationDegrees = image.imageInfo.rotationDegrees
+            )
+
+            val query = currentQuery
+            val resultJson = NativeBridge.analyzeFrame(
+                rgbaBytes = upright.bytes,
+                width = upright.width,
+                height = upright.height,
+                query = query
+            )
+            val summary = RgbaFrameUtils.summarizeMirageJson(resultJson)
+            _state.value = _state.value.copy(
+                isAnalyzing = false,
+                lastQuery = query,
+                lastSummary = summary,
+                lastResultJson = resultJson,
+                lastError = null
+            )
+            pendingOneShot.getAndSet(null)?.complete(resultJson)
         } catch (t: Throwable) {
-            _state.value = _state.value.copy(lastError = t.message ?: "Frame analysis failed.")
+            val msg = t.message ?: "Frame analysis failed."
+            _state.value = _state.value.copy(isAnalyzing = false, lastError = msg)
+            pendingOneShot.getAndSet(null)?.complete(
+                """{"ok":false,"error_code":"VISION_EXCEPTION","message":"${msg.replace("\"", "'")}"}"""
+            )
         } finally {
             image.close()
         }
@@ -135,5 +277,9 @@ class MirageController(
 
     fun shutdown() {
         analysisExecutor.shutdown()
+    }
+
+    companion object {
+        const val DEFAULT_QUERY = "Describe objects and visible text."
     }
 }

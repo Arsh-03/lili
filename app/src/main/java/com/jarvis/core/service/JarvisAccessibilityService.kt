@@ -36,6 +36,7 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     // Maps PrunedNode.id -> AccessibilityNodeInfo for click_node / input_text execution.
+    private val nodeLock = Any()
     private val nodeMap = mutableMapOf<Int, AccessibilityNodeInfo>()
 
     override fun onServiceConnected() {
@@ -96,12 +97,14 @@ class JarvisAccessibilityService : AccessibilityService() {
         collectNodes(root, rawNodes, collectedInfos)
 
         val pruned = NodePruner.prune(rawNodes)
-        clearNodeMap()
-        // Rebuild ID lookup safely (match kept nodes by order of emission when possible).
-        for (i in pruned.nodes.indices) {
-            val id = pruned.nodes[i].id
-            if (i < collectedInfos.size) {
-                nodeMap[id] = collectedInfos[i]
+        synchronized(nodeLock) {
+            nodeMap.clear()
+            // Rebuild ID lookup using original sourceIndex so skipped nodes never shift click targets.
+            for (prunedNode in pruned.nodes) {
+                val srcIdx = prunedNode.sourceIndex
+                if (srcIdx in collectedInfos.indices) {
+                    nodeMap[prunedNode.id] = collectedInfos[srcIdx]
+                }
             }
         }
 
@@ -118,13 +121,13 @@ class JarvisAccessibilityService : AccessibilityService() {
 
     fun clickNode(id: Int): Boolean {
         if (PackageGuard.isBlocked(getCurrentPackage())) return false
-        val node = nodeMap[id] ?: return false
+        val node = synchronized(nodeLock) { nodeMap[id] } ?: return false
         return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 
     fun inputText(id: Int, text: String): Boolean {
         if (PackageGuard.isBlocked(getCurrentPackage())) return false
-        val node = nodeMap[id] ?: return false
+        val node = synchronized(nodeLock) { nodeMap[id] } ?: return false
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
@@ -192,6 +195,8 @@ class JarvisAccessibilityService : AccessibilityService() {
     }
 
     private fun clearNodeMap() {
-        nodeMap.clear()
+        synchronized(nodeLock) {
+            nodeMap.clear()
+        }
     }
 }

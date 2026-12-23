@@ -25,6 +25,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -38,15 +39,22 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import com.jarvis.core.audio.KokoroTtsEngine
+import com.jarvis.core.agent.AgentLoopController
+import com.jarvis.core.agent.DialectNormalizer
+import com.jarvis.core.agent.FallbackLlmManager
+import com.jarvis.core.audio.TtsAvailability
 import com.jarvis.core.native.NativeBridge
 import com.jarvis.core.service.JarvisAccessibilityService
 import com.jarvis.core.service.VoiceForegroundService
+import com.jarvis.core.storage.ModelImporter
+import com.jarvis.core.storage.ModelPaths
+import com.jarvis.core.vision.MirageController
+import kotlinx.coroutines.launch
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val modelsDir: File by lazy {
-        File(filesDir, "models").apply { mkdirs() }
+        ModelPaths.ensureDirectories(filesDir)
     }
 
     private var onModelImported: ((String) -> Unit)? = null
@@ -59,15 +67,25 @@ class MainActivity : ComponentActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            val status = copyUriIntoModelsDir(uri)
-            onModelImported?.invoke(status)
+            onModelImported?.invoke("Importing selected file...")
+            JarvisApp.instance.agentScope.launch {
+                val status = importUriIntoAppStorage(uri)
+                runOnUiThread { onModelImported?.invoke(status) }
+            }
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val memoryMonitor = JarvisApp.instance.memoryMonitor
-        val ttsEngine = KokoroTtsEngine(this)
+        val app = JarvisApp.instance
+        val memoryMonitor = app.memoryMonitor
+        val agentController = app.agentController
+        val mirageController = app.mirageController
+        val fallbackManager = app.fallbackManager
+        val dialectNormalizer = app.dialectNormalizer
+        val ttsEngine = app.ttsEngine
+
+        mirageController.attachLifecycleOwner(this)
 
         setContent {
             MaterialTheme {
@@ -76,9 +94,69 @@ class MainActivity : ComponentActivity() {
                         DiagnosticsScreen(
                             modelsDirPath = modelsDir.absolutePath,
                             memoryMonitor = memoryMonitor,
+                            agentController = agentController,
+                            mirageController = mirageController,
+                            fallbackManager = fallbackManager,
+                            dialectNormalizer = dialectNormalizer,
+                            onUnloadFallback = {
+                                app.agentScope.launch {
+                                    fallbackManager.unloadNow()
+                                    memoryMonitor.refresh()
+                                }
+                            },
                             ttsAvailabilityProvider = { ttsEngine.checkAvailability().name },
+                            ttsMissingProvider = { ttsEngine.missingItems() },
+                            ttsLastErrorProvider = { ttsEngine.lastError },
+                            onTestSpeak = { onDone ->
+                                onDone("Speaking test phrase offline...")
+                                app.agentScope.launch {
+                                    val ok = ttsEngine.speak("Hello, Lili is ready offline.")
+                                    val msg = if (ok) {
+                                        "Kokoro TTS playback finished."
+                                    } else {
+                                        ttsEngine.lastError ?: "Kokoro TTS unavailable (${ttsEngine.getAvailability().name})."
+                                    }
+                                    runOnUiThread { onDone(msg) }
+                                }
+                            },
                             onRegisterImportCallback = { cb -> onModelImported = cb },
                             onImportModel = { importModelLauncher.launch(arrayOf("*/*")) },
+                            onInspectOnce = { query ->
+                                app.agentScope.launch {
+                                    val hasCam = ContextCompat.checkSelfPermission(
+                                        this@MainActivity,
+                                        Manifest.permission.CAMERA
+                                    ) == PackageManager.PERMISSION_GRANTED
+                                    if (!hasCam) {
+                                        runOnUiThread { requestRequiredPermissions() }
+                                    } else {
+                                        mirageController.inspectOnce(query, this@MainActivity)
+                                    }
+                                }
+                            },
+                            onStartVision = { query ->
+                                val hasCam = ContextCompat.checkSelfPermission(
+                                    this@MainActivity,
+                                    Manifest.permission.CAMERA
+                                ) == PackageManager.PERMISSION_GRANTED
+                                if (!hasCam) {
+                                    requestRequiredPermissions()
+                                } else {
+                                    mirageController.startSession(this@MainActivity, query)
+                                }
+                            },
+                            onStopVision = {
+                                app.agentScope.launch { mirageController.closeCameraSession() }
+                            },
+                            onRunCommand = { cmd ->
+                                app.agentScope.launch { agentController.processCommand(cmd) }
+                            },
+                            onConfirmPending = {
+                                app.agentScope.launch { agentController.confirmPending() }
+                            },
+                            onCancelPending = {
+                                app.agentScope.launch { agentController.cancelPending() }
+                            },
                             onRequestPermissions = { requestRequiredPermissions() },
                             onStartVoice = { startVoiceService() },
                             onStopVoice = { stopVoiceService() },
@@ -92,18 +170,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun copyUriIntoModelsDir(uri: Uri): String {
+    override fun onDestroy() {
+        JarvisApp.instance.mirageController.detachLifecycleOwner(this)
+        super.onDestroy()
+    }
+
+    private fun importUriIntoAppStorage(uri: Uri): String {
         val displayName = queryDisplayName(uri) ?: "imported.cact"
-        if (!displayName.endsWith(".cact", ignoreCase = true)) {
-            return "Skipped '$displayName' (pick whistle.cact, mirage.cact, or needle3.cact)"
-        }
         return try {
-            val dest = File(modelsDir, displayName)
-            contentResolver.openInputStream(uri)?.use { input ->
-                dest.outputStream().use { output -> input.copyTo(output) }
+            val result = contentResolver.openInputStream(uri)?.use { input ->
+                ModelImporter.importFromStream(filesDir, displayName, input)
             } ?: return "Could not open selected file."
-            val sizeMb = String.format(Locale.US, "%.1f", dest.length() / (1024.0 * 1024.0))
-            "Imported $displayName ($sizeMb MB)"
+            result.message
         } catch (t: Throwable) {
             "Import failed: ${t.message}"
         }
@@ -151,9 +229,23 @@ class MainActivity : ComponentActivity() {
 private fun DiagnosticsScreen(
     modelsDirPath: String,
     memoryMonitor: com.jarvis.core.memory.MemoryMonitor,
+    agentController: AgentLoopController,
+    mirageController: MirageController,
+    fallbackManager: FallbackLlmManager,
+    dialectNormalizer: DialectNormalizer,
+    onUnloadFallback: () -> Unit,
     ttsAvailabilityProvider: () -> String,
+    ttsMissingProvider: () -> List<String>,
+    ttsLastErrorProvider: () -> String?,
+    onTestSpeak: ((String) -> Unit) -> Unit,
     onRegisterImportCallback: ((String) -> Unit) -> Unit,
     onImportModel: () -> Unit,
+    onInspectOnce: (String) -> Unit,
+    onStartVision: (String) -> Unit,
+    onStopVision: () -> Unit,
+    onRunCommand: (String) -> Unit,
+    onConfirmPending: () -> Unit,
+    onCancelPending: () -> Unit,
     onRequestPermissions: () -> Unit,
     onStartVoice: () -> Unit,
     onStopVoice: () -> Unit,
@@ -162,17 +254,29 @@ private fun DiagnosticsScreen(
     val memory by memoryMonitor.snapshot.collectAsState()
     val voiceState by VoiceForegroundService.state.collectAsState()
     val a11yState by JarvisAccessibilityService.state.collectAsState()
+    val agentState by agentController.state.collectAsState()
+    val visionState by mirageController.state.collectAsState()
+    val fallbackState by fallbackManager.state.collectAsState()
 
     var engineStatus by remember { mutableStateOf(NativeBridge.readStatus()) }
     var initResult by remember { mutableStateOf(NativeBridge.initializeModels(modelsDirPath)) }
     var ttsStatus by remember { mutableStateOf(ttsAvailabilityProvider()) }
+    var ttsMissing by remember { mutableStateOf(ttsMissingProvider()) }
+    var ttsNote by remember { mutableStateOf("") }
     var importNote by remember { mutableStateOf("") }
+    var testCommand by remember { mutableStateOf("") }
+    var visionQuery by remember { mutableStateOf(MirageController.DEFAULT_QUERY) }
+    var aliasPhrase by remember { mutableStateOf("") }
+    var aliasTarget by remember { mutableStateOf("") }
+    var savedAliases by remember { mutableStateOf(dialectNormalizer.listAliases()) }
 
     onRegisterImportCallback { note ->
         importNote = note
         memoryMonitor.refresh()
         engineStatus = NativeBridge.readStatus()
         initResult = NativeBridge.initializeModels(modelsDirPath)
+        ttsStatus = ttsAvailabilityProvider()
+        ttsMissing = ttsMissingProvider()
     }
 
     Column(
@@ -201,14 +305,40 @@ private fun DiagnosticsScreen(
                 Text("mirage.cact: file=${initResult.mirageFilePresent}, loaded=${initResult.mirageLoaded}")
                 Text("needle3.cact: file=${initResult.needleFilePresent}, loaded=${initResult.needleLoaded}")
                 Text("Kokoro TTS: $ttsStatus")
+                if (ttsStatus == TtsAvailability.MISSING_KOKORO_MODEL_FILES.name && ttsMissing.isNotEmpty()) {
+                    Text(
+                        "Kokoro missing: ${ttsMissing.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+                val ttsErr = ttsLastErrorProvider()
+                if (ttsErr != null && ttsStatus == TtsAvailability.INIT_FAILED.name) {
+                    Text("Kokoro Error: $ttsErr", style = MaterialTheme.typography.bodySmall)
+                }
+                if (ttsNote.isNotEmpty()) {
+                    Text(ttsNote, style = MaterialTheme.typography.bodySmall)
+                }
                 if (initResult.errorCode != null) {
                     Text("Engine Error: ${initResult.errorCode}")
                 }
                 if (importNote.isNotEmpty()) {
                     Text(importNote, style = MaterialTheme.typography.bodySmall)
                 }
+                Text("Storage: files/models (app-private)", style = MaterialTheme.typography.labelSmall)
                 Button(onClick = onImportModel, modifier = Modifier.fillMaxWidth()) {
-                    Text("Import .cact Model from Downloads")
+                    Text("Import Model / Kokoro (.cact, .zip, .onnx)")
+                }
+                OutlinedButton(
+                    onClick = {
+                        onTestSpeak { note ->
+                            ttsNote = note
+                            ttsStatus = ttsAvailabilityProvider()
+                            ttsMissing = ttsMissingProvider()
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Test Kokoro Speak")
                 }
             }
         }
@@ -221,12 +351,96 @@ private fun DiagnosticsScreen(
                 if (voiceState.lastTranscript.isNotEmpty()) {
                     Text("Last Transcript: ${voiceState.lastTranscript}")
                 }
+                if (
+                    voiceState.lastNormalizedTranscript.isNotEmpty() &&
+                    voiceState.lastNormalizedTranscript != voiceState.lastTranscript
+                ) {
+                    Text("Normalized: ${voiceState.lastNormalizedTranscript}")
+                }
                 if (voiceState.lastError != null) {
                     Text("Voice Error: ${voiceState.lastError}")
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onStartVoice) { Text("Start Voice") }
                     OutlinedButton(onClick = onStopVoice) { Text("Stop Voice") }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Agent Loop (Needle 3 -> Hands)", fontWeight = FontWeight.SemiBold)
+                Text("Decision: ${agentState.lastDecision}")
+                if (agentState.lastNormalizedCommand.isNotEmpty()) {
+                    Text("Command: ${agentState.lastNormalizedCommand}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (agentState.lastActionResult.isNotEmpty()) {
+                    Text("Result: ${agentState.lastActionResult}", style = MaterialTheme.typography.bodySmall)
+                }
+                val prompt = agentState.pendingPrompt
+                if (prompt != null) {
+                    Text("Confirm: $prompt", fontWeight = FontWeight.Medium)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = onConfirmPending) { Text("Confirm (Yes)") }
+                        OutlinedButton(onClick = onCancelPending) { Text("Cancel (No)") }
+                    }
+                }
+                OutlinedTextField(
+                    value = testCommand,
+                    onValueChange = { testCommand = it },
+                    label = { Text("Test command (e.g. torch on kar, scroll down)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        val trimmed = testCommand.trim()
+                        if (trimmed.isNotEmpty()) {
+                            onRunCommand(trimmed)
+                            testCommand = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Run Command")
+                }
+                if (agentState.history.isNotEmpty()) {
+                    Text("Recent Actions:", style = MaterialTheme.typography.labelMedium)
+                    agentState.history.take(4).forEach { entry ->
+                        Text("• $entry", style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Vision Eyes (Mirage 2-bit)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Active: ${visionState.isActive} | Analyzing: ${visionState.isAnalyzing}"
+                )
+                if (visionState.lastSummary.isNotEmpty()) {
+                    Text("Last Scene: ${visionState.lastSummary}", style = MaterialTheme.typography.bodySmall)
+                }
+                if (visionState.lastError != null) {
+                    Text("Vision Error: ${visionState.lastError}", style = MaterialTheme.typography.bodySmall)
+                }
+                OutlinedTextField(
+                    value = visionQuery,
+                    onValueChange = { visionQuery = it },
+                    label = { Text("Vision query") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = { onInspectOnce(visionQuery) },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Inspect Once (Auto-Release Camera)")
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = { onStartVision(visionQuery) }) { Text("Start Live") }
+                    OutlinedButton(onClick = onStopVision) { Text("Stop Vision") }
                 }
             }
         }
@@ -240,6 +454,70 @@ private fun DiagnosticsScreen(
                 Text("Pruned Nodes: ${a11yState.prunedNodeCount} (~${a11yState.estimatedTokens} / 1024 tok)")
                 OutlinedButton(onClick = onOpenAccessibilitySettings) {
                     Text("Open Accessibility Settings")
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Deep Brain & Dialect Memory", fontWeight = FontWeight.SemiBold)
+                val fallbackFileExists = File(fallbackState.modelPath).isFile
+                Text("Fallback File: ${File(fallbackState.modelPath).name} (present=$fallbackFileExists)")
+                Text("Loaded: ${fallbackState.isLoaded} | Status: ${fallbackState.lastStatus}")
+                OutlinedButton(onClick = onUnloadFallback, modifier = Modifier.fillMaxWidth()) {
+                    Text("Unload Fallback & Restore Needle 3")
+                }
+                Text("Learned Dialect Aliases: ${savedAliases.size}", fontWeight = FontWeight.Medium)
+                OutlinedTextField(
+                    value = aliasPhrase,
+                    onValueChange = { aliasPhrase = it },
+                    label = { Text("Spoken phrase (e.g. ghar ki light chalu)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = aliasTarget,
+                    onValueChange = { aliasTarget = it },
+                    label = { Text("English command (e.g. turn on flashlight)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Button(
+                    onClick = {
+                        val phrase = aliasPhrase.trim()
+                        val target = aliasTarget.trim()
+                        if (phrase.isNotEmpty() && target.isNotEmpty()) {
+                            dialectNormalizer.learnAlias(phrase, target)
+                            savedAliases = dialectNormalizer.listAliases()
+                            aliasPhrase = ""
+                            aliasTarget = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Save Alias Offline")
+                }
+                if (savedAliases.isNotEmpty()) {
+                    savedAliases.entries.take(5).forEach { (phrase, target) ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                "• \"$phrase\" → \"$target\"",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.weight(1f)
+                            )
+                            OutlinedButton(
+                                onClick = {
+                                    dialectNormalizer.forgetAlias(phrase)
+                                    savedAliases = dialectNormalizer.listAliases()
+                                }
+                            ) {
+                                Text("Del")
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -263,6 +541,7 @@ private fun DiagnosticsScreen(
                     engineStatus = NativeBridge.readStatus()
                     initResult = NativeBridge.initializeModels(modelsDirPath)
                     ttsStatus = ttsAvailabilityProvider()
+                    ttsMissing = ttsMissingProvider()
                 },
                 modifier = Modifier.weight(1f)
             ) {
