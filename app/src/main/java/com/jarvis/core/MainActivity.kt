@@ -550,6 +550,11 @@ private fun DiagnosticsScreen(
                             ""
                         }
                     }) { Text(if (lockOn) "Lock: ON ✓" else "Lock: OFF") }
+                }
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = androidx.compose.ui.Alignment.CenterVertically
+                ) {
                     OutlinedButton(onClick = {
                         speakerStored = verifier?.setThreshold(threshold - 0.05)
                     }) { Text("-") }

@@ -24,6 +24,7 @@ class AndroidToolActionHandler(
         val directIntent = pm.getLaunchIntentForPackage(packageName)
             ?: resolveFallbackIntent(packageName)
         var resolvedLabel = packageName
+        var targetPkgHint = packageName
         val intent = if (directIntent != null) {
             directIntent
         } else {
@@ -35,6 +36,7 @@ class AndroidToolActionHandler(
                     "No launchable app found for '$packageName'."
                 )
             resolvedLabel = match.label
+            targetPkgHint = match.packageName
             pm.getLaunchIntentForPackage(match.packageName)
                 ?: return ToolExecutionResult(
                     false,
@@ -46,6 +48,11 @@ class AndroidToolActionHandler(
         return try {
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(intent)
+            val svc = JarvisAccessibilityService.instance
+            if (svc != null) {
+                svc.waitForForegroundPackage(targetPkgHint, timeoutMs = 2_500L)
+                sleepQuietly(350L)
+            }
             ToolExecutionResult(true, ToolRegistry.LAUNCH_APP, "Opened $resolvedLabel.")
         } catch (t: Throwable) {
             ToolExecutionResult(
@@ -173,7 +180,11 @@ class AndroidToolActionHandler(
         if (PackageGuard.isBlocked(pkg)) {
             return blockedResult(ToolRegistry.CLICK_LABEL, pkg)
         }
-        val ok = svc.clickNodeByLabel(label)
+        var ok = svc.clickNodeByLabel(label)
+        if (!ok) {
+            sleepQuietly(450L)
+            ok = svc.clickNodeByLabel(label)
+        }
         return ToolExecutionResult(
             ok,
             ToolRegistry.CLICK_LABEL,
@@ -189,45 +200,64 @@ class AndroidToolActionHandler(
             return blockedResult(ToolRegistry.DRAFT_MESSAGE, pkg)
         }
 
-        // Open WhatsApp if not already in foreground.
+        // Open WhatsApp if not already in foreground (wait cleanly for window transition).
         if (!pkg.contains("whatsapp", ignoreCase = true)) {
             val openRes = launchApp("whatsapp")
             if (!openRes.ok) {
                 return ToolExecutionResult(false, ToolRegistry.DRAFT_MESSAGE, openRes.detail)
             }
-            sleepQuietly(900L)
             pkg = svc.getCurrentPackage()
             if (PackageGuard.isBlocked(pkg)) {
                 return blockedResult(ToolRegistry.DRAFT_MESSAGE, pkg)
             }
         }
 
-        // Tap Search and enter contact name.
-        val tappedSearch = svc.clickNodeByLabel("Search")
-        if (tappedSearch) {
-            sleepQuietly(350L)
-        }
-        val typedContact = svc.inputTextIntoFirstEditable(contact)
-        if (!typedContact) {
-            return ToolExecutionResult(
-                false,
-                ToolRegistry.DRAFT_MESSAGE,
-                "Opened WhatsApp, but couldn't find the search box for '$contact'."
-            )
-        }
-        sleepQuietly(550L)
-
-        // Tap the matching contact row.
-        val openedChat = svc.clickNodeByLabel(contact)
+        // Check if contact is already directly visible before opening search.
+        var openedChat = svc.clickNodeByLabel(contact)
         if (!openedChat) {
+            val tappedSearch = svc.clickSearchControl()
+            if (tappedSearch) {
+                sleepQuietly(450L)
+            }
+            var typedContact = svc.inputTextIntoFirstEditable(contact)
+            if (!typedContact) {
+                // Retry once after fake search bar expansion.
+                svc.clickSearchControl()
+                sleepQuietly(450L)
+                typedContact = svc.inputTextIntoFirstEditable(contact)
+            }
+            if (!typedContact) {
+                return ToolExecutionResult(
+                    false,
+                    ToolRegistry.DRAFT_MESSAGE,
+                    "Opened WhatsApp, but couldn't find the search bar for '$contact'."
+                )
+            }
+
+            // Poll briefly for search results to populate.
+            val deadline = System.currentTimeMillis() + 1_400L
+            while (System.currentTimeMillis() < deadline && !openedChat) {
+                sleepQuietly(250L)
+                openedChat = svc.clickNodeByLabel(contact)
+            }
+            if (!openedChat) {
+                return ToolExecutionResult(
+                    false,
+                    ToolRegistry.DRAFT_MESSAGE,
+                    "Searched '$contact' in WhatsApp — please tap the right chat."
+                )
+            }
+        }
+
+        if (message.isBlank()) {
             return ToolExecutionResult(
-                false,
+                true,
                 ToolRegistry.DRAFT_MESSAGE,
-                "Searched '$contact' in WhatsApp — please tap the right chat."
+                "Opened chat with $contact in WhatsApp. Say your message to draft it."
             )
         }
-        sleepQuietly(450L)
 
+        sleepQuietly(500L)
         // Type draft message — NEVER auto-tap Send.
         val typedMsg = svc.inputTextIntoFirstEditable(message)
         return if (typedMsg) {

@@ -112,6 +112,21 @@ class FastCommandMatcherTest {
         assertEquals(ToolRegistry.DRAFT_MESSAGE, draft!!.name)
         assertTrue(draft.argsJson.contains("rahul"))
         assertTrue(draft.argsJson.contains("hi there"))
+
+        val friendDraft = FastCommandMatcher.match("message my friend Mars Koli, 'Hi'")
+        assertNotNull(friendDraft)
+        assertEquals(ToolRegistry.DRAFT_MESSAGE, friendDraft!!.name)
+        assertEquals("""{"contact":"mars koli","message":"hi"}""", friendDraft.argsJson)
+
+        val openChat = FastCommandMatcher.match("message a person named Craze")
+        assertNotNull(openChat)
+        assertEquals(ToolRegistry.DRAFT_MESSAGE, openChat!!.name)
+        assertEquals("""{"contact":"craze","message":""}""", openChat.argsJson)
+
+        val homeTab = FastCommandMatcher.match("click on home page")
+        assertNotNull(homeTab)
+        assertEquals(ToolRegistry.CLICK_LABEL, homeTab!!.name)
+        assertEquals("""{"label":"home"}""", homeTab.argsJson)
     }
 
     @Test

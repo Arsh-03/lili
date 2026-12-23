@@ -193,12 +193,26 @@ class JarvisAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun clickNodeByLabel(targetLabel: String): Boolean {
+    fun waitForForegroundPackage(expectedContains: String, timeoutMs: Long = 2_500L): Boolean {
+        val needle = expectedContains.trim().lowercase()
+        if (needle.isEmpty()) return false
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            val pkg = getCurrentPackage().lowercase()
+            if (pkg.contains(needle)) return true
+            try {
+                Thread.sleep(150L)
+            } catch (_: InterruptedException) {
+                return false
+            }
+        }
+        return getCurrentPackage().lowercase().contains(needle)
+    }
+
+    fun clickSearchControl(): Boolean {
         val root = rootInActiveWindow ?: return false
         val pkg = root.packageName?.toString().orEmpty()
         if (PackageGuard.isBlocked(pkg)) return false
-        val target = targetLabel.trim().lowercase()
-        if (target.isEmpty()) return false
 
         var bestScore = 0
         var bestNode: AccessibilityNodeInfo? = null
@@ -219,19 +233,83 @@ class JarvisAccessibilityService : AccessibilityService() {
             if (node.isVisibleToUser) {
                 val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
                 val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-                val candidates = listOf(text, desc).filter { it.isNotEmpty() }
-                for (c in candidates) {
-                    val score = when {
-                        c == target -> 100
-                        c.startsWith(target) -> 80 - (c.length - target.length).coerceAtMost(20)
-                        c.contains(target) -> 55 - (c.length - target.length).coerceAtMost(20)
-                        else -> 0
+                val resId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                val score = when {
+                    text == "search" || desc == "search" -> 100
+                    resId.contains("menuitem_search") || resId.contains("search_bar") ||
+                        resId.contains("search_src_text") || resId.contains("toolbar_search") -> 95
+                    text.contains("ask meta ai or search") || desc.contains("ask meta ai or search") -> 92
+                    text.contains("search") || desc.contains("search") || resId.contains("search") -> 75
+                    else -> 0
+                }
+                if (score > bestScore) {
+                    val target = if (node.isEditable) node else findClickableTarget(node)
+                    if (target != null) {
+                        bestScore = score
+                        bestNode = target
                     }
-                    if (score > bestScore) {
-                        val clickable = findClickableTarget(node)
-                        if (clickable != null) {
-                            bestScore = score
-                            bestNode = clickable
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+
+        walk(root, 0)
+        return bestNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
+    }
+
+    fun clickNodeByLabel(targetLabel: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (PackageGuard.isBlocked(pkg)) return false
+        val cleaned = targetLabel.trim().lowercase()
+            .replace(Regex("\\s+(?:page|tab|button|section|screen|icon|option)$"), "")
+            .trim()
+        if (cleaned.isEmpty()) return false
+
+        val synonyms = buildList {
+            add(cleaned)
+            if (pkg.contains("youtube", ignoreCase = true) && cleaned == "reels") {
+                add("shorts")
+            }
+        }
+
+        var bestScore = 0
+        var bestNode: AccessibilityNodeInfo? = null
+
+        fun findClickableTarget(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            var cur: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (cur != null && hops < 4) {
+                if (cur.isClickable && cur.isEnabled) return cur
+                cur = cur.parent
+                hops++
+            }
+            return null
+        }
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 40) return
+            if (node.isVisibleToUser) {
+                val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val resId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+                val candidates = listOf(text, desc, resId).filter { it.isNotEmpty() }
+                for (target in synonyms) {
+                    for (c in candidates) {
+                        val score = when {
+                            c == target -> 100
+                            c.startsWith(target) -> 80 - (c.length - target.length).coerceAtMost(20)
+                            c.contains(target) -> 55 - (c.length - target.length).coerceAtMost(20)
+                            else -> 0
+                        }
+                        if (score > bestScore) {
+                            val clickable = findClickableTarget(node)
+                            if (clickable != null) {
+                                bestScore = score
+                                bestNode = clickable
+                            }
                         }
                     }
                 }

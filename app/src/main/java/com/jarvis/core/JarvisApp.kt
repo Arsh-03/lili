@@ -134,10 +134,10 @@ class JarvisApp : Application() {
                 if (svc != null) {
                     val pkg = svc.getCurrentPackage()
                     val screen = svc.captureAndPruneCurrentScreen(pkg)
-                    pkg to screen.json
+                    pkg to """{"active_app":"$pkg","nodes":${screen.json}}"""
                 } else {
                     val snapshot = JarvisAccessibilityService.state.value
-                    snapshot.activePackage to snapshot.screenJson
+                    snapshot.activePackage to """{"active_app":"${snapshot.activePackage}","nodes":${snapshot.screenJson}}"""
                 }
             },
             onSpeakPrompt = { prompt ->
@@ -148,8 +148,8 @@ class JarvisApp : Application() {
             },
             waitBetweenSteps = { toolName ->
                 val delayMs = when (toolName) {
-                    ToolRegistry.LAUNCH_APP -> 800L
-                    ToolRegistry.GLOBAL_ACTION -> 300L
+                    ToolRegistry.LAUNCH_APP -> 150L
+                    ToolRegistry.GLOBAL_ACTION -> 350L
                     ToolRegistry.CLICK_LABEL, ToolRegistry.CLICK_NODE -> 450L
                     ToolRegistry.SCROLL_SCREEN -> 250L
                     else -> 200L

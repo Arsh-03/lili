@@ -151,6 +151,33 @@ class AgentLoopControllerTest {
     }
 
     @Test
+    fun fiveStepYoutubeReelsWhatsappMarsKoliRunsAllSteps() {
+        val handler = FakeHandler()
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { _, _, _ -> error("Model must not be called for reflex 5-step") },
+            getScreenSnapshot = { "com.google.android.youtube" to "[]" }
+        )
+
+        val state = controller.processCommand(
+            "first open YouTube and then go to Reels page and then close YouTube and then open WhatsApp and message my friend Mars Koli, 'Hi'"
+        )
+        assertEquals("MULTI_STEP (5/5)", state.lastDecision)
+        assertEquals(
+            listOf(
+                "launch_app(youtube)",
+                "click_label(Reels)",
+                "global_action(home)",
+                "launch_app(whatsapp)",
+                "draft_message(mars koli:hi)"
+            ),
+            handler.executed
+        )
+    }
+
+    @Test
     fun confirmationNotificationShowsAndDismissesOnResolve() {
         val handler = FakeHandler()
         val events = mutableListOf<String?>()

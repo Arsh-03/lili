@@ -114,9 +114,9 @@ class ToolExecutor(
 
             ToolRegistry.DRAFT_MESSAGE -> {
                 val contact = args.readString("contact")?.trim()
-                val message = args.readString("message")?.trim()
-                if (contact.isNullOrBlank() || message.isNullOrBlank()) {
-                    ToolExecutionResult(false, call.name, "Missing 'contact' or 'message'.")
+                val message = args.readString("message")?.trim().orEmpty()
+                if (contact.isNullOrBlank()) {
+                    ToolExecutionResult(false, call.name, "Missing 'contact'.")
                 } else {
                     handler.draftMessage(contact, message)
                 }

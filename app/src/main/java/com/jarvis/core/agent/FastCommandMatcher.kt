@@ -27,7 +27,7 @@ object FastCommandMatcher {
         // Refuse negated commands ("don't turn on flashlight", "do not turn on do not disturb").
         if (NEGATION_REGEX.containsMatchIn(cmd)) return null
 
-        // Strip polite/wake prefixes, trailing "please", and standalone "the" emitted by Whisper.
+        // Strip polite/wake/ordinal prefixes, trailing "please", and standalone "the".
         cmd = cmd
             .replace(POLITE_PREFIX_REGEX, "")
             .replace(TRAILING_PLEASE_REGEX, "")
@@ -77,7 +77,7 @@ object FastCommandMatcher {
             "scroll right", "swipe right" ->
                 return ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"right"}""")
 
-            "go home", "home", "home screen", "close app", "close this app" ->
+            "go home", "home", "home screen", "home page", "close app", "close this app" ->
                 return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"home"}""")
 
             "go back", "back", "previous screen" ->
@@ -95,10 +95,10 @@ object FastCommandMatcher {
             "quick settings", "open quick settings" ->
                 return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"quick_settings"}""")
 
-            "open shorts", "go to shorts", "take me to shorts", "shorts" ->
+            "open shorts", "go to shorts", "go to shorts page", "take me to shorts", "shorts" ->
                 return ToolCall(ToolRegistry.CLICK_LABEL, """{"label":"Shorts"}""")
 
-            "open reels", "go to reels", "take me to reels", "reels" ->
+            "open reels", "go to reels", "go to reels page", "take me to reels", "reels" ->
                 return ToolCall(ToolRegistry.CLICK_LABEL, """{"label":"Reels"}""")
 
             "open settings", "launch settings", "settings" ->
@@ -127,27 +127,22 @@ object FastCommandMatcher {
             return ToolCall(ToolRegistry.INSPECT_CAMERA, MiniJson.stringify(mapOf("query" to query)))
         }
 
-        // Draft message reflex (NEVER auto-sends): "message Rahul hi there" / "text Mom on my way"
-        DRAFT_MESSAGE_REGEX.matchEntire(cmd)?.let { match ->
-            val contact = match.groupValues[1].trim()
-            val message = match.groupValues[2].trim().trimStart(',', ':', '-')
-                .removePrefix("saying ").trim()
-            if (contact.isNotEmpty() && message.isNotEmpty() && !ConfidenceRouter.isRiskyLabel(contact)) {
-                return ToolCall(
-                    ToolRegistry.DRAFT_MESSAGE,
-                    MiniJson.stringify(mapOf("contact" to contact, "message" to message))
-                )
-            }
-        }
+        // Draft message reflex (NEVER auto-sends):
+        // - "message my friend Mars Koli, 'Hi'" -> contact="mars koli", message="hi"
+        // - "message Rahul hi there" -> contact="rahul", message="hi there"
+        // - "message a person named Craze" -> contact="craze", message="" (opens/searches chat)
+        parseDraftMessage(cmd)?.let { return it }
 
-        // Safe in-app navigation tab clicks: "go to subscriptions", "take me to library", "tap search"
+        // Safe in-app navigation tab clicks: "go to subscriptions page", "click on home page", "tap search"
         GO_TO_LABEL_REGEX.matchEntire(cmd)?.let { match ->
-            val label = match.groupValues[1].trim()
-            val words = label.split(" ").filter { it.isNotEmpty() }
-            if (label.isNotEmpty() && words.size <= 3 && words.none { it in LAUNCH_STOP_WORDS }) {
+            val rawLabel = match.groupValues[1].trim()
+                .replace(TRAILING_UI_NOUN_REGEX, "")
+                .trim()
+            val words = rawLabel.split(" ").filter { it.isNotEmpty() }
+            if (rawLabel.isNotEmpty() && words.size <= 3 && words.none { it in LAUNCH_STOP_WORDS }) {
                 return ToolCall(
                     ToolRegistry.CLICK_LABEL,
-                    MiniJson.stringify(mapOf("label" to label))
+                    MiniJson.stringify(mapOf("label" to rawLabel))
                 )
             }
         }
@@ -175,18 +170,69 @@ object FastCommandMatcher {
         return null
     }
 
+    private fun parseDraftMessage(cmd: String): ToolCall? {
+        val verbMatch = DRAFT_VERB_PREFIX_REGEX.matchEntire(cmd) ?: return null
+        val rest = verbMatch.groupValues[1].trim()
+            .replace(CONTACT_FILLER_REGEX, "")
+            .trim()
+        if (rest.isEmpty()) return null
+
+        // 1. Explicit delimiter between contact and message: comma, colon, quote, or "saying"
+        val delimMatch = MESSAGE_DELIMITER_REGEX.matchEntire(rest)
+        if (delimMatch != null) {
+            val contact = delimMatch.groupValues[1].trim().trim('"', '\'', ',')
+            val message = delimMatch.groupValues[2].trim().trim('"', '\'', ' ')
+            if (contact.isNotEmpty() && contact.split(" ").size <= 3 && !ConfidenceRouter.isRiskyLabel(contact)) {
+                return ToolCall(
+                    ToolRegistry.DRAFT_MESSAGE,
+                    MiniJson.stringify(mapOf("contact" to contact, "message" to message))
+                )
+            }
+        }
+
+        val words = rest.split(" ").filter { it.isNotEmpty() }
+        // 2. Contact-only ("message a person named Craze" -> open/search chat)
+        if (words.size in 1..2) {
+            val contact = words.joinToString(" ").trim('"', '\'', ',')
+            if (contact.isNotEmpty() && !ConfidenceRouter.isRiskyLabel(contact)) {
+                return ToolCall(
+                    ToolRegistry.DRAFT_MESSAGE,
+                    MiniJson.stringify(mapOf("contact" to contact, "message" to ""))
+                )
+            }
+        }
+
+        // 3. Single-word contact followed by message ("message rahul hi there")
+        val contact = words[0].trim('"', '\'', ',')
+        val message = words.drop(1).joinToString(" ").trim('"', '\'', ',', ':')
+        if (contact.isNotEmpty() && message.isNotEmpty() && !ConfidenceRouter.isRiskyLabel(contact)) {
+            return ToolCall(
+                ToolRegistry.DRAFT_MESSAGE,
+                MiniJson.stringify(mapOf("contact" to contact, "message" to message))
+            )
+        }
+        return null
+    }
+
     private val MULTI_SPACE = Regex("\\s+")
     private val DND_PHRASE_REGEX = Regex("\\bdo not disturb\\b")
     private val NEGATION_REGEX = Regex("\\b(don't|dont|do not|never|not)\\b")
     private val POLITE_PREFIX_REGEX =
-        Regex("^(?:(?:hey|hi|ok|okay)\\s+)?(?:lili\\s+)?(?:(?:please|can you|could you|would you)\\s+)*")
+        Regex("^(?:(?:hey|hi|ok|okay)\\s+)?(?:lili\\s+)?(?:(?:first|second|third|finally|please|can you|could you|would you)\\s+[,:]?\\s*)*")
     private val TRAILING_PLEASE_REGEX = Regex("\\s+please$")
     private val ARTICLE_THE_REGEX = Regex("\\bthe\\b")
     private val CLOSE_APP_REGEX = Regex("^close\\s+[a-z0-9 ]{2,25}$")
-    private val DRAFT_MESSAGE_REGEX = Regex(
-        "^(?:send\\s+(?:a\\s+)?message\\s+to|message|whatsapp|text|dm)\\s+([a-z0-9][a-z0-9._-]{1,24})\\s+(.+)$"
+    private val DRAFT_VERB_PREFIX_REGEX = Regex(
+        "^(?:send\\s+(?:a\\s+)?message\\s+to|message|whatsapp|text|dm)\\s+(.+)$"
     )
-    private val GO_TO_LABEL_REGEX = Regex("^(?:go\\s+to|take\\s+me\\s+to|switch\\s+to|tap)\\s+(.+)$")
+    private val CONTACT_FILLER_REGEX = Regex(
+        "^(?:to\\s+)?(?:(?:my\\s+friend|my\\s+brother|my\\s+sister|my\\s+contact|a\\s+person\\s+named|person\\s+named|someone\\s+named|a\\s+guy\\s+named|guy\\s+named|contact\\s+named|friend\\s+named|named)\\s+)+"
+    )
+    private val MESSAGE_DELIMITER_REGEX = Regex(
+        """^([a-z0-9][a-z0-9 ._-]{0,30}?)(?:\s*[,:]\s*|\s+saying\s+|\s+['"])(.+)$"""
+    )
+    private val TRAILING_UI_NOUN_REGEX = Regex("\\s+(?:page|tab|button|section|screen|icon|option)$")
+    private val GO_TO_LABEL_REGEX = Regex("^(?:go\\s+to|take\\s+me\\s+to|switch\\s+to|click\\s+on|click|tap)\\s+(.+)$")
     private val LAUNCH_APP_REGEX = Regex("^(?:open|launch|start)\\s+(.+)$")
     private val APP_NAME_REGEX = Regex("^[a-z0-9][a-z0-9 +&.]{0,30}$")
     private val LAUNCH_STOP_WORDS = setOf("and", "then", "with", "for", "in", "to", "on", "from", "of")
