@@ -18,9 +18,9 @@ import kotlin.math.roundToInt
 class SileroVadEngine(
     private val vadDir: File,
     private val sampleRate: Int = VadChunker.SAMPLE_RATE_HZ,
-    private val threshold: Float = 0.50f,
-    private val minSilenceDurationSec: Float = 0.35f,
-    private val minSpeechDurationSec: Float = 0.20f,
+    private val threshold: Float = 0.40f,
+    private val minSilenceDurationSec: Float = 0.60f,
+    private val minSpeechDurationSec: Float = 0.15f,
     private val maxSpeechDurationSec: Float = 8.0f
 ) {
     private val lock = Any()

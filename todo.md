@@ -218,3 +218,5 @@ Goal: Add Google AI Edge Eloquent's underlying runtime (`LiteRT-LM` + `gemma-4-E
 | 16 | Multi-Step Execution, Global Actions & Draft Messaging | [`docs/16-multi-step-and-global-actions.md`](docs/16-multi-step-and-global-actions.md) |
 | 17 | Heads-Up Yes / No Confirmation Notification | [`docs/17-confirmation-notification.md`](docs/17-confirmation-notification.md) |
 | 18 | Multi-Step Fixes, Smart Search & Contact Parsing | [`docs/18-multistep-fixes-and-search.md`](docs/18-multistep-fixes-and-search.md) |
+| 19 | Natural Speech, `mumma hi` Split Fix & Fuzzy Contact Matching | [`docs/19-natural-speech-and-contact-matching.md`](docs/19-natural-speech-and-contact-matching.md) |
+| 20 | Floating Always-On-Screen Bubble (Focus Mode) | [`docs/20-floating-focus-bubble.md`](docs/20-floating-focus-bubble.md) |

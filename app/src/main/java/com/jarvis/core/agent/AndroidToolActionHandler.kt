@@ -16,7 +16,8 @@ import com.jarvis.core.service.JarvisAccessibilityService
 class AndroidToolActionHandler(
     private val context: Context,
     private val onInspectCamera: ((String) -> ToolExecutionResult)? = null,
-    private val onBeforeTorchToggle: (() -> Unit)? = null
+    private val onBeforeTorchToggle: (() -> Unit)? = null,
+    private val contactAliases: ContactNameMatcher.ContactAliasResolver? = null
 ) : ToolActionHandler {
 
     override fun launchApp(packageName: String): ToolExecutionResult {
@@ -200,6 +201,9 @@ class AndroidToolActionHandler(
             return blockedResult(ToolRegistry.DRAFT_MESSAGE, pkg)
         }
 
+        var targetContact = contactAliases?.resolve(contact) ?: contact.trim()
+        var targetMessage = message.trim()
+
         // Open WhatsApp if not already in foreground (wait cleanly for window transition).
         if (!pkg.contains("whatsapp", ignoreCase = true)) {
             val openRes = launchApp("whatsapp")
@@ -212,67 +216,89 @@ class AndroidToolActionHandler(
             }
         }
 
-        // Check if contact is already directly visible before opening search.
-        var openedChat = svc.clickNodeByLabel(contact)
+        // Check if contact is already directly visible (with phonetic/fuzzy match for Indian names).
+        var openedChat = svc.clickNodeByLabel(targetContact, fuzzyContact = true)
         if (!openedChat) {
             val tappedSearch = svc.clickSearchControl()
             if (tappedSearch) {
                 sleepQuietly(450L)
             }
-            var typedContact = svc.inputTextIntoFirstEditable(contact)
+            var typedContact = svc.inputTextIntoFirstEditable(targetContact)
             if (!typedContact) {
                 // Retry once after fake search bar expansion.
                 svc.clickSearchControl()
                 sleepQuietly(450L)
-                typedContact = svc.inputTextIntoFirstEditable(contact)
+                typedContact = svc.inputTextIntoFirstEditable(targetContact)
             }
             if (!typedContact) {
+                svc.armContactAliasLearning(targetContact)
                 return ToolExecutionResult(
                     false,
                     ToolRegistry.DRAFT_MESSAGE,
-                    "Opened WhatsApp, but couldn't find the search bar for '$contact'."
+                    "Opened WhatsApp, but couldn't find the search bar for '$targetContact'."
                 )
             }
 
-            // Poll briefly for search results to populate.
-            val deadline = System.currentTimeMillis() + 1_400L
-            while (System.currentTimeMillis() < deadline && !openedChat) {
-                sleepQuietly(250L)
-                openedChat = svc.clickNodeByLabel(contact)
+            // Poll briefly for search results to populate (phonetic/fuzzy match handles "momma" -> "Mumma").
+            openedChat = pollForChat(svc, targetContact, 1_400L)
+
+            // Fallback: if a 2-word search with empty message returned no chat,
+            // the trailing word was likely a 1-word message (e.g. "mumma yo").
+            val contactWords = targetContact.split(Regex("\\s+")).filter { it.isNotEmpty() }
+            if (!openedChat && targetMessage.isEmpty() && contactWords.size == 2) {
+                val shortened = contactAliases?.resolve(contactWords[0]) ?: contactWords[0]
+                if (svc.inputTextIntoFirstEditable(shortened)) {
+                    openedChat = pollForChat(svc, shortened, 1_200L)
+                    if (openedChat) {
+                        targetContact = shortened
+                        targetMessage = contactWords[1]
+                    }
+                }
             }
+
             if (!openedChat) {
+                svc.armContactAliasLearning(targetContact)
                 return ToolExecutionResult(
                     false,
                     ToolRegistry.DRAFT_MESSAGE,
-                    "Searched '$contact' in WhatsApp — please tap the right chat."
+                    "Searched '$targetContact' in WhatsApp — tap the right chat and Lili will remember this name."
                 )
             }
         }
 
-        if (message.isBlank()) {
+        if (targetMessage.isBlank()) {
             return ToolExecutionResult(
                 true,
                 ToolRegistry.DRAFT_MESSAGE,
-                "Opened chat with $contact in WhatsApp. Say your message to draft it."
+                "Opened chat with $targetContact in WhatsApp. Say your message to draft it."
             )
         }
 
         sleepQuietly(500L)
         // Type draft message — NEVER auto-tap Send.
-        val typedMsg = svc.inputTextIntoFirstEditable(message)
+        val typedMsg = svc.inputTextIntoFirstEditable(targetMessage)
         return if (typedMsg) {
             ToolExecutionResult(
                 true,
                 ToolRegistry.DRAFT_MESSAGE,
-                "Drafted message to $contact: \"$message\" (not sent — review & tap Send)."
+                "Drafted message to $targetContact: \"$targetMessage\" (not sent — review & tap Send)."
             )
         } else {
             ToolExecutionResult(
                 false,
                 ToolRegistry.DRAFT_MESSAGE,
-                "Opened chat with $contact, but couldn't focus the message input."
+                "Opened chat with $targetContact, but couldn't focus the message input."
             )
         }
+    }
+
+    private fun pollForChat(svc: JarvisAccessibilityService, contact: String, timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            sleepQuietly(250L)
+            if (svc.clickNodeByLabel(contact, fuzzyContact = true)) return true
+        }
+        return false
     }
 
     private fun sleepQuietly(ms: Long) {

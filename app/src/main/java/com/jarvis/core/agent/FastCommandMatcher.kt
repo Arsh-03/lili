@@ -172,7 +172,9 @@ object FastCommandMatcher {
 
     private fun parseDraftMessage(cmd: String): ToolCall? {
         val verbMatch = DRAFT_VERB_PREFIX_REGEX.matchEntire(cmd) ?: return null
-        val rest = verbMatch.groupValues[1].trim()
+        val rawRest = verbMatch.groupValues[1].trim()
+        val hasExplicitContactFiller = EXPLICIT_CONTACT_ONLY_REGEX.containsMatchIn(rawRest)
+        val rest = rawRest
             .replace(CONTACT_FILLER_REGEX, "")
             .trim()
         if (rest.isEmpty()) return null
@@ -191,18 +193,42 @@ object FastCommandMatcher {
         }
 
         val words = rest.split(" ").filter { it.isNotEmpty() }
-        // 2. Contact-only ("message a person named Craze" -> open/search chat)
-        if (words.size in 1..2) {
-            val contact = words.joinToString(" ").trim('"', '\'', ',')
+        // 2. Single-word contact-only ("message Craze" -> open/search chat)
+        if (words.size == 1) {
+            val contact = words[0].trim('"', '\'', ',')
             if (contact.isNotEmpty() && !ConfidenceRouter.isRiskyLabel(contact)) {
                 return ToolCall(
                     ToolRegistry.DRAFT_MESSAGE,
                     MiniJson.stringify(mapOf("contact" to contact, "message" to ""))
                 )
             }
+            return null
         }
 
-        // 3. Single-word contact followed by message ("message rahul hi there")
+        // 3. Two words without delimiter:
+        //    - If explicit filler was used ("message a person named Mars Koli"), treat as 2-word contact.
+        //    - Otherwise if the 2nd word looks like a message/greeting ("message mumma hi"), split!
+        if (words.size == 2) {
+            val first = words[0].trim('"', '\'', ',')
+            val second = words[1].trim('"', '\'', ',', ':')
+            if (hasExplicitContactFiller || second !in SHORT_MESSAGE_STARTERS) {
+                val contact = "$first $second".trim()
+                if (contact.isNotEmpty() && !ConfidenceRouter.isRiskyLabel(contact)) {
+                    return ToolCall(
+                        ToolRegistry.DRAFT_MESSAGE,
+                        MiniJson.stringify(mapOf("contact" to contact, "message" to ""))
+                    )
+                }
+            } else if (first.isNotEmpty() && !ConfidenceRouter.isRiskyLabel(first)) {
+                return ToolCall(
+                    ToolRegistry.DRAFT_MESSAGE,
+                    MiniJson.stringify(mapOf("contact" to first, "message" to second))
+                )
+            }
+            return null
+        }
+
+        // 4. Multi-word without delimiter ("message rahul hi there") -> 1-word contact + message.
         val contact = words[0].trim('"', '\'', ',')
         val message = words.drop(1).joinToString(" ").trim('"', '\'', ',', ':')
         if (contact.isNotEmpty() && message.isNotEmpty() && !ConfidenceRouter.isRiskyLabel(contact)) {
@@ -225,8 +251,21 @@ object FastCommandMatcher {
     private val DRAFT_VERB_PREFIX_REGEX = Regex(
         "^(?:send\\s+(?:a\\s+)?message\\s+to|message|whatsapp|text|dm)\\s+(.+)$"
     )
+    private val EXPLICIT_CONTACT_ONLY_REGEX = Regex(
+        "^(?:to\\s+)?(?:a\\s+person\\s+named|person\\s+named|someone\\s+named|a\\s+guy\\s+named|guy\\s+named|contact\\s+named|friend\\s+named|named)\\s+"
+    )
     private val CONTACT_FILLER_REGEX = Regex(
         "^(?:to\\s+)?(?:(?:my\\s+friend|my\\s+brother|my\\s+sister|my\\s+contact|a\\s+person\\s+named|person\\s+named|someone\\s+named|a\\s+guy\\s+named|guy\\s+named|contact\\s+named|friend\\s+named|named)\\s+)+"
+    )
+    private val SHORT_MESSAGE_STARTERS = setOf(
+        "hi", "hii", "hiii", "hey", "heyy", "hello", "helo", "yo", "sup",
+        "ok", "okay", "k", "kk", "yes", "yeah", "yep", "no", "nope", "sure",
+        "thanks", "thank", "ty", "thx", "sorry", "bye", "gn", "gm", "goodnight",
+        "haan", "ha", "han", "nahi", "na", "ji", "kya", "acha", "achha", "thik",
+        "theek", "chal", "chalo", "sun", "suno", "bata", "kahan", "kab", "kaise",
+        "call", "come", "wait", "done", "soon", "here", "home", "busy", "free",
+        "help", "ping", "please", "pls", "plz", "love", "miss", "test", "testing",
+        "namaste", "hola", "hru", "wyd", "brb", "omw"
     )
     private val MESSAGE_DELIMITER_REGEX = Regex(
         """^([a-z0-9][a-z0-9 ._-]{0,30}?)(?:\s*[,:]\s*|\s+saying\s+|\s+['"])(.+)$"""

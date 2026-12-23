@@ -44,7 +44,9 @@ data class VoiceServiceState(
     val status: String = "STOPPED",
     val activeEngine: String = "WHISTLE",
     val vadMode: String = "RMS",
-    val dspStatus: String = "none",
+    val dspStatus: String = "clean",
+    val dspBoostEnabled: Boolean = false,
+    val focusRecording: Boolean = false,
     val wakeRequired: Boolean = true,
     val speakerStatus: String = "IDLE",
     val speakerLockEnabled: Boolean = false,
@@ -66,9 +68,12 @@ class VoiceForegroundService : Service() {
         const val NOTIFICATION_ID = 1001
         const val ACTION_START = "com.jarvis.core.action.VOICE_START"
         const val ACTION_STOP = "com.jarvis.core.action.VOICE_STOP"
+        const val ACTION_RESTART_DSP = "com.jarvis.core.action.VOICE_RESTART_DSP"
 
         const val SAMPLE_RATE = 16_000
         private const val FRAME_SAMPLES = 1_600 // 100 ms per frame at 16 kHz
+        private const val FOCUS_MAX_SAMPLES = SAMPLE_RATE * 15 // 15s hold-to-talk cap
+        private const val FOCUS_MIN_SAMPLES = SAMPLE_RATE / 6  // ~166 ms minimum clip
 
         private val _state = MutableStateFlow(VoiceServiceState())
         val state: StateFlow<VoiceServiceState> = _state.asStateFlow()
@@ -88,6 +93,51 @@ class VoiceForegroundService : Service() {
         /** Require saying "Lili" / "Hey Lili" before executing voice commands (stops false triggers). */
         @Volatile
         var requireWakePhrase: Boolean = true
+
+        /**
+         * Off (Clean, default) uses VOICE_RECOGNITION without stacking Android NS/AGC/AEC,
+         * preventing double-DSP slurring on fast conversational speech.
+         * On (Boost) attaches NS+AGC+AEC for noisy outdoor environments.
+         */
+        @Volatile
+        var dspBoostEnabled: Boolean = false
+
+        fun setDspBoost(enabled: Boolean) {
+            dspBoostEnabled = enabled
+            _state.value = _state.value.copy(
+                dspBoostEnabled = enabled,
+                dspStatus = if (enabled) "boost" else "clean"
+            )
+        }
+
+        // Single-mic Focus Mode buffer (shared with FloatingBubbleService, no dual AudioRecord).
+        private val focusLock = Any()
+        private var focusBuffer = ShortArray(FOCUS_MAX_SAMPLES)
+        private var focusLength = 0
+
+        @Volatile
+        private var focusActive: Boolean = false
+
+        @Volatile
+        private var pendingFocusDispatch: Boolean = false
+
+        fun beginFocusCapture() {
+            synchronized(focusLock) {
+                focusLength = 0
+                pendingFocusDispatch = false
+                focusActive = true
+            }
+            _state.value = _state.value.copy(focusRecording = true, status = "FOCUS_RECORDING")
+        }
+
+        fun endFocusCaptureAndDispatch() {
+            synchronized(focusLock) {
+                if (!focusActive) return
+                focusActive = false
+                pendingFocusDispatch = true
+            }
+            _state.value = _state.value.copy(focusRecording = false, status = "LISTENING")
+        }
 
         /** Bypass wake word while answering a pending yes/no confirmation prompt. */
         @Volatile
@@ -137,6 +187,12 @@ class VoiceForegroundService : Service() {
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
+        }
+        if (intent?.action == ACTION_RESTART_DSP) {
+            stopCapture()
+            startForeground(NOTIFICATION_ID, buildNotification("Listening locally (16 kHz)"))
+            startCapture()
+            return START_STICKY
         }
 
         startForeground(NOTIFICATION_ID, buildNotification("Listening locally (16 kHz)"))
@@ -214,46 +270,61 @@ class VoiceForegroundService : Service() {
             return
         }
 
+        // Only attach stacked NS+AGC+AEC when user explicitly enables DSP Boost (noisy outdoors).
+        // Default Clean mode leaves VOICE_RECOGNITION unprocessed to preserve fast consonants.
         val activeEffects = mutableListOf<String>()
+        val boost = dspBoostEnabled
         val sessionId = recorder.audioSessionId
-        val ns = try {
-            if (NoiseSuppressor.isAvailable()) {
-                NoiseSuppressor.create(sessionId)?.apply {
-                    enabled = true
-                    if (enabled) activeEffects.add("NS")
-                }
-            } else null
-        } catch (_: Throwable) {
-            null
+        val ns = if (boost) {
+            try {
+                if (NoiseSuppressor.isAvailable()) {
+                    NoiseSuppressor.create(sessionId)?.apply {
+                        enabled = true
+                        if (enabled) activeEffects.add("NS")
+                    }
+                } else null
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+        val agc = if (boost) {
+            try {
+                if (AutomaticGainControl.isAvailable()) {
+                    AutomaticGainControl.create(sessionId)?.apply {
+                        enabled = true
+                        if (enabled) activeEffects.add("AGC")
+                    }
+                } else null
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+        val aec = if (boost) {
+            try {
+                if (AcousticEchoCanceler.isAvailable()) {
+                    AcousticEchoCanceler.create(sessionId)?.apply {
+                        enabled = true
+                        if (enabled) activeEffects.add("AEC")
+                    }
+                } else null
+            } catch (_: Throwable) {
+                null
+            }
+        } else null
+        val dspLabel = when {
+            !boost -> "clean"
+            activeEffects.isEmpty() -> "boost(none)"
+            else -> activeEffects.joinToString("+")
         }
-        val agc = try {
-            if (AutomaticGainControl.isAvailable()) {
-                AutomaticGainControl.create(sessionId)?.apply {
-                    enabled = true
-                    if (enabled) activeEffects.add("AGC")
-                }
-            } else null
-        } catch (_: Throwable) {
-            null
-        }
-        val aec = try {
-            if (AcousticEchoCanceler.isAvailable()) {
-                AcousticEchoCanceler.create(sessionId)?.apply {
-                    enabled = true
-                    if (enabled) activeEffects.add("AEC")
-                }
-            } else null
-        } catch (_: Throwable) {
-            null
-        }
-        val dspLabel = if (activeEffects.isEmpty()) "none" else activeEffects.joinToString("+")
 
         val useSileroInitially = sileroVadEngine?.ensureLoaded() == true
         _state.value = VoiceServiceState(
             isRunning = true,
-            status = "LISTENING",
+            status = if (focusActive) "FOCUS_RECORDING" else "LISTENING",
             vadMode = if (useSileroInitially) "SILERO" else "RMS",
             dspStatus = dspLabel,
+            dspBoostEnabled = boost,
+            focusRecording = focusActive,
             wakeRequired = requireWakePhrase
         )
         vadChunker.reset()
@@ -267,6 +338,34 @@ class VoiceForegroundService : Service() {
                 while (isActive) {
                     val readCount = recorder.read(frame, 0, frame.size)
                     if (readCount <= 0) continue
+
+                    // Handle completed Focus Mode recording immediately (zero hangover wait).
+                    val focusClipToRun = consumePendingFocusClip()
+                    if (focusClipToRun != null) {
+                        sileroVadEngine?.reset()
+                        vadChunker.reset()
+                        handleSpeechChunk(focusClipToRun, forceBypassWake = true)
+                        continue
+                    }
+
+                    // While user holds/toggles the Focus Bubble, buffer continuously up to 15s
+                    // ignoring VAD silence cutoffs so natural pauses are never clipped.
+                    if (focusActive) {
+                        val rmsFocus = computeQuickRms(frame, readCount)
+                        _state.value = _state.value.copy(
+                            lastRms = rmsFocus,
+                            focusRecording = true,
+                            status = "FOCUS_RECORDING"
+                        )
+                        val autoFlushed = appendFocusFrame(frame, readCount)
+                        if (autoFlushed != null) {
+                            _state.value = _state.value.copy(focusRecording = false, status = "LISTENING")
+                            sileroVadEngine?.reset()
+                            vadChunker.reset()
+                            handleSpeechChunk(autoFlushed, forceBypassWake = true)
+                        }
+                        continue
+                    }
 
                     if (!wakeArmed) {
                         val hit = wakeWordDetector?.detect(frame.copyOf(readCount)) == true
@@ -285,7 +384,7 @@ class VoiceForegroundService : Service() {
                         val chunks = silero.processFrame(frame, readCount)
                         _state.value = _state.value.copy(lastRms = rms, vadMode = "SILERO")
                         for (chunk in chunks) {
-                            handleSpeechChunk(chunk)
+                            handleSpeechChunk(chunk, forceBypassWake = false)
                             if (wakeWordDetector != null) {
                                 wakeArmed = false
                             }
@@ -294,7 +393,7 @@ class VoiceForegroundService : Service() {
                         val chunk = vadChunker.processFrame(frame, readCount)
                         _state.value = _state.value.copy(lastRms = vadChunker.lastRms, vadMode = "RMS")
                         if (chunk != null) {
-                            handleSpeechChunk(chunk)
+                            handleSpeechChunk(chunk, forceBypassWake = false)
                             if (wakeWordDetector != null) {
                                 wakeArmed = false
                             }
@@ -312,12 +411,43 @@ class VoiceForegroundService : Service() {
                     // Already stopped.
                 }
                 recorder.release()
-                _state.value = _state.value.copy(isRunning = false, status = "STOPPED")
+                _state.value = _state.value.copy(isRunning = false, focusRecording = false, status = "STOPPED")
             }
         }
     }
 
-    private fun handleSpeechChunk(pcmChunk: ShortArray) {
+    private fun appendFocusFrame(frame: ShortArray, count: Int): ShortArray? {
+        synchronized(focusLock) {
+            if (!focusActive) return null
+            val remaining = FOCUS_MAX_SAMPLES - focusLength
+            val toCopy = count.coerceAtMost(remaining)
+            if (toCopy > 0) {
+                System.arraycopy(frame, 0, focusBuffer, focusLength, toCopy)
+                focusLength += toCopy
+            }
+            return if (focusLength >= FOCUS_MAX_SAMPLES) {
+                focusActive = false
+                pendingFocusDispatch = false
+                val out = focusBuffer.copyOf(focusLength)
+                focusLength = 0
+                out
+            } else {
+                null
+            }
+        }
+    }
+
+    private fun consumePendingFocusClip(): ShortArray? {
+        synchronized(focusLock) {
+            if (!pendingFocusDispatch) return null
+            pendingFocusDispatch = false
+            val len = focusLength
+            focusLength = 0
+            return if (len >= FOCUS_MIN_SAMPLES) focusBuffer.copyOf(len) else null
+        }
+    }
+
+    private fun handleSpeechChunk(pcmChunk: ShortArray, forceBypassWake: Boolean = false) {
         val verifier = speakerVerifier
         if (verifier != null && verifier.consumeEnrollmentClip(pcmChunk, SAMPLE_RATE)) {
             refreshSpeakerStatus()
@@ -327,7 +457,7 @@ class VoiceForegroundService : Service() {
         val customResult = customTranscriber?.invoke(pcmChunk, SAMPLE_RATE)
         if (customResult != null) {
             val (engineLabel, customText) = customResult
-            dispatchRecognizedText(engineLabel, customText, pcmChunk)
+            dispatchRecognizedText(engineLabel, customText, pcmChunk, forceBypassWake)
             return
         }
 
@@ -358,14 +488,19 @@ class VoiceForegroundService : Service() {
         }
 
         val text = json.optString("text", "").trim()
-        dispatchRecognizedText("WHISTLE", text, pcmChunk)
+        dispatchRecognizedText("WHISTLE", text, pcmChunk, forceBypassWake)
     }
 
-    private fun dispatchRecognizedText(engineLabel: String, rawText: String, pcmChunk: ShortArray) {
+    private fun dispatchRecognizedText(
+        engineLabel: String,
+        rawText: String,
+        pcmChunk: ShortArray,
+        forceBypassWake: Boolean = false
+    ) {
         val trimmed = rawText.trim()
         if (trimmed.isEmpty() || isNoiseHallucination(trimmed)) return
 
-        val bypassWake = !requireWakePhrase || (isConfirmationPending?.invoke() == true)
+        val bypassWake = forceBypassWake || !requireWakePhrase || (isConfirmationPending?.invoke() == true)
         val commandText = if (bypassWake) {
             trimmed
         } else {

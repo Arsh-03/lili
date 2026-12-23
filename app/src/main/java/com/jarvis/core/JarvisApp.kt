@@ -65,6 +65,9 @@ class JarvisApp : Application() {
     lateinit var dialectNormalizer: DialectNormalizer
         private set
 
+    lateinit var contactAliases: com.jarvis.core.agent.ContactNameMatcher.ContactAliasResolver
+        private set
+
     lateinit var fallbackManager: FallbackLlmManager
         private set
 
@@ -100,6 +103,11 @@ class JarvisApp : Application() {
 
         val aliasStore = PrefixedAliasStore(kvBackend)
         dialectNormalizer = DialectNormalizer(store = aliasStore)
+        val contactAliasStore = PrefixedAliasStore(kvBackend, prefix = "contact_alias::")
+        contactAliases = com.jarvis.core.agent.ContactNameMatcher.ContactAliasResolver(contactAliasStore)
+        JarvisAccessibilityService.onContactAliasLearned = { spoken, actual ->
+            contactAliases.learn(spoken, actual)
+        }
 
         fallbackManager = FallbackLlmManager(
             cameraController = mirageController,
@@ -116,7 +124,8 @@ class JarvisApp : Application() {
                 if (mirageController.isCameraActive()) {
                     runBlocking { mirageController.closeCameraSession() }
                 }
-            }
+            },
+            contactAliases = contactAliases
         )
         agentController = AgentLoopController(
             router = ConfidenceRouter(),

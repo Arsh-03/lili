@@ -144,9 +144,7 @@ class WhisperSttEngine(
                 }
                 activeTier = chosenTier
 
-                val floatSamples = FloatArray(pcmSamples.size) { i ->
-                    pcmSamples[i].toFloat() * INV_32768
-                }
+                val floatSamples = AudioPreprocess.prepareForWhisper(pcmSamples, sampleRate)
 
                 val createStream = recognizer.javaClass.getMethod("createStream")
                 val stream = createStream.invoke(recognizer) ?: return null
@@ -205,7 +203,7 @@ class WhisperSttEngine(
         val modelCfg = modelCfgCls.getDeclaredConstructor().newInstance()
         setField(modelCfgCls, modelCfg, "whisper", whisper)
         setField(modelCfgCls, modelCfg, "tokens", resolved.tokensFile!!.absolutePath)
-        setField(modelCfgCls, modelCfg, "numThreads", 2)
+        setField(modelCfgCls, modelCfg, "numThreads", Runtime.getRuntime().availableProcessors().coerceIn(2, 4))
         setField(modelCfgCls, modelCfg, "provider", "cpu")
 
         val recCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineRecognizerConfig")

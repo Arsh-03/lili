@@ -33,6 +33,9 @@ class JarvisAccessibilityService : AccessibilityService() {
 
         private val _state = MutableStateFlow(AccessibilitySnapshotState())
         val state: StateFlow<AccessibilitySnapshotState> = _state.asStateFlow()
+
+        @Volatile
+        var onContactAliasLearned: ((spoken: String, actual: String) -> Unit)? = null
     }
 
     // Maps PrunedNode.id -> AccessibilityNodeInfo for click_node / input_text execution.
@@ -43,6 +46,19 @@ class JarvisAccessibilityService : AccessibilityService() {
         super.onServiceConnected()
         instance = this
         _state.value = _state.value.copy(connected = true)
+    }
+
+    @Volatile
+    private var pendingContactQuery: String? = null
+
+    @Volatile
+    private var pendingContactExpiryMs: Long = 0L
+
+    fun armContactAliasLearning(spokenContact: String, windowMs: Long = 15_000L) {
+        val cleaned = spokenContact.trim()
+        if (cleaned.isEmpty()) return
+        pendingContactQuery = cleaned
+        pendingContactExpiryMs = System.currentTimeMillis() + windowMs
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -59,7 +75,52 @@ class JarvisAccessibilityService : AccessibilityService() {
             )
             return
         }
+
+        // Offline auto-learn: if user taps a WhatsApp chat right after an unmatched search,
+        // remember what Whisper heard -> actual chat name (no READ_CONTACTS needed).
+        val pending = pendingContactQuery
+        if (pending != null &&
+            event?.eventType == AccessibilityEvent.TYPE_VIEW_CLICKED &&
+            pkg.contains("whatsapp", ignoreCase = true)
+        ) {
+            if (System.currentTimeMillis() <= pendingContactExpiryMs) {
+                val tapped = extractClickedContactName(event)
+                if (tapped != null) {
+                    pendingContactQuery = null
+                    onContactAliasLearned?.invoke(pending, tapped)
+                }
+            } else {
+                pendingContactQuery = null
+            }
+        }
+
         captureAndPruneCurrentScreen(pkg)
+    }
+
+    private fun extractClickedContactName(event: AccessibilityEvent): String? {
+        val candidates = mutableListOf<String>()
+        event.text?.forEach { cs ->
+            val s = cs?.toString()?.trim().orEmpty()
+            if (s.isNotEmpty()) candidates.add(s)
+        }
+        event.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { candidates.add(it) }
+        val source = event.source
+        if (source != null) {
+            source.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { candidates.add(it) }
+            for (i in 0 until source.childCount.coerceAtMost(4)) {
+                val ch = source.getChild(i) ?: continue
+                ch.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }?.let { candidates.add(it) }
+            }
+        }
+        val ignored = setOf("search", "back", "clear", "cancel", "close", "send", "attach", "camera", "more options")
+        return candidates.firstOrNull { c ->
+            val lower = c.lowercase()
+            c.length in 2..40 &&
+                lower !in ignored &&
+                !lower.contains("ask meta ai") &&
+                !lower.contains("unread message") &&
+                !c.all { it.isDigit() || it == ':' || it == ' ' }
+        }
     }
 
     override fun onInterrupt() {
@@ -259,7 +320,7 @@ class JarvisAccessibilityService : AccessibilityService() {
         return bestNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
     }
 
-    fun clickNodeByLabel(targetLabel: String): Boolean {
+    fun clickNodeByLabel(targetLabel: String, fuzzyContact: Boolean = false): Boolean {
         val root = rootInActiveWindow ?: return false
         val pkg = root.packageName?.toString().orEmpty()
         if (PackageGuard.isBlocked(pkg)) return false
@@ -298,11 +359,15 @@ class JarvisAccessibilityService : AccessibilityService() {
                 val candidates = listOf(text, desc, resId).filter { it.isNotEmpty() }
                 for (target in synonyms) {
                     for (c in candidates) {
-                        val score = when {
-                            c == target -> 100
-                            c.startsWith(target) -> 80 - (c.length - target.length).coerceAtMost(20)
-                            c.contains(target) -> 55 - (c.length - target.length).coerceAtMost(20)
-                            else -> 0
+                        val score = if (fuzzyContact) {
+                            com.jarvis.core.agent.ContactNameMatcher.score(target, c)
+                        } else {
+                            when {
+                                c == target -> 100
+                                c.startsWith(target) -> 80 - (c.length - target.length).coerceAtMost(20)
+                                c.contains(target) -> 55 - (c.length - target.length).coerceAtMost(20)
+                                else -> 0
+                            }
                         }
                         if (score > bestScore) {
                             val clickable = findClickableTarget(node)

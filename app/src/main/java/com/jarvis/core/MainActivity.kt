@@ -453,6 +453,32 @@ private fun DiagnosticsScreen(
                         Text(if (!voiceState.wakeRequired) "Direct ✓" else "Direct")
                     }
                 }
+                val uiContext = androidx.compose.ui.platform.LocalContext.current
+                Text("Mic DSP (Natural Speech vs Noisy Outdoors):", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        VoiceForegroundService.setDspBoost(false)
+                        if (voiceState.isRunning) {
+                            val restart = Intent(uiContext, VoiceForegroundService::class.java).apply {
+                                action = VoiceForegroundService.ACTION_RESTART_DSP
+                            }
+                            ContextCompat.startForegroundService(uiContext, restart)
+                        }
+                    }) {
+                        Text(if (!voiceState.dspBoostEnabled) "Clean ✓" else "Clean")
+                    }
+                    OutlinedButton(onClick = {
+                        VoiceForegroundService.setDspBoost(true)
+                        if (voiceState.isRunning) {
+                            val restart = Intent(uiContext, VoiceForegroundService::class.java).apply {
+                                action = VoiceForegroundService.ACTION_RESTART_DSP
+                            }
+                            ContextCompat.startForegroundService(uiContext, restart)
+                        }
+                    }) {
+                        Text(if (voiceState.dspBoostEnabled) "Boost ✓" else "Boost")
+                    }
+                }
                 Text("STT Backend & Whisper Mode:", style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedButton(onClick = {
@@ -487,6 +513,48 @@ private fun DiagnosticsScreen(
                         }) {
                             Text(if (whisperPolicy == tierPolicy) "${tierPolicy.label} ✓" else tierPolicy.label)
                         }
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val bubbleCtx = androidx.compose.ui.platform.LocalContext.current
+                val bubbleOn by com.jarvis.core.service.FloatingBubbleService.isVisible.collectAsState()
+                var overlayTick by remember { mutableStateOf(0) }
+                val canOverlay = remember(overlayTick) { Settings.canDrawOverlays(bubbleCtx) }
+                Text("Floating Bubble (Focus Mode)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Overlay: ${if (canOverlay) "GRANTED" else "NEEDED"} | " +
+                        "Bubble: ${if (bubbleOn) "SHOWN" else "HIDDEN"} | " +
+                        "Focus Mic: ${if (voiceState.focusRecording) "RECORDING ●" else "READY"}"
+                )
+                Text(
+                    "Hold to speak naturally (release = instant decode) or quick-tap to toggle. Bypasses wake word and VAD silence cutoffs.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!canOverlay) {
+                        Button(onClick = {
+                            val intent = Intent(
+                                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${bubbleCtx.packageName}")
+                            )
+                            bubbleCtx.startActivity(intent)
+                        }) { Text("Grant Overlay") }
+                        OutlinedButton(onClick = { overlayTick++ }) { Text("Refresh") }
+                    } else {
+                        Button(onClick = {
+                            val intent = Intent(bubbleCtx, com.jarvis.core.service.FloatingBubbleService::class.java).apply {
+                                action = if (bubbleOn) {
+                                    com.jarvis.core.service.FloatingBubbleService.ACTION_HIDE
+                                } else {
+                                    com.jarvis.core.service.FloatingBubbleService.ACTION_SHOW
+                                }
+                            }
+                            bubbleCtx.startService(intent)
+                        }) { Text(if (bubbleOn) "Hide Bubble" else "Show Bubble") }
                     }
                 }
             }
@@ -728,6 +796,54 @@ private fun DiagnosticsScreen(
                                 Text("Del")
                             }
                         }
+                    }
+                }
+                val contactAliases = JarvisApp.instance.contactAliases
+                var contactSpoken by remember { mutableStateOf("") }
+                var contactActual by remember { mutableStateOf("") }
+                var savedContacts by remember { mutableStateOf(contactAliases.listAll()) }
+                Text("Contact Name Aliases: ${savedContacts.size}", fontWeight = FontWeight.Medium)
+                OutlinedTextField(
+                    value = contactSpoken,
+                    onValueChange = { contactSpoken = it },
+                    label = { Text("Heard name (e.g. momma)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = contactActual,
+                    onValueChange = { contactActual = it },
+                    label = { Text("WhatsApp chat name (e.g. Mumma)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedButton(
+                    onClick = {
+                        val s = contactSpoken.trim()
+                        val a = contactActual.trim()
+                        if (s.isNotEmpty() && a.isNotEmpty()) {
+                            contactAliases.learn(s, a)
+                            savedContacts = contactAliases.listAll()
+                            contactSpoken = ""
+                            contactActual = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) { Text("Save Contact Alias") }
+                savedContacts.entries.take(5).forEach { (spoken, actual) ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "• \"$spoken\" → \"$actual\"",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(onClick = {
+                            contactAliases.forget(spoken)
+                            savedContacts = contactAliases.listAll()
+                        }) { Text("Del") }
                     }
                 }
             }
