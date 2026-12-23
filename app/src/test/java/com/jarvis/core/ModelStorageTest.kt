@@ -96,6 +96,34 @@ class ModelStorageTest {
         assertFalse(File(ModelPaths.modelsDir(filesDir), "evil.txt").exists())
     }
 
+    @Test
+    fun extractsWhisperZipAutoRoutingAndRejectsDoublePackedTar() = withTempDir { filesDir ->
+        val whisperZip = buildZip(
+            mapOf(
+                "sherpa-onnx-whisper-base/base-encoder.int8.onnx" to byteArrayOf(1, 2),
+                "sherpa-onnx-whisper-base/base-decoder.int8.onnx" to byteArrayOf(3, 4),
+                "sherpa-onnx-whisper-base/base-encoder.onnx" to byteArrayOf(5, 6),
+                "sherpa-onnx-whisper-base/base-tokens.txt" to byteArrayOf(7, 8)
+            )
+        )
+        val ok = ModelImporter.importFromStream(
+            filesDir, "whisper-base.zip", ByteArrayInputStream(whisperZip)
+        )
+        assertTrue(ok.ok)
+        assertTrue(ok.message.contains("Whisper"))
+        val resolved = ModelPaths.resolveWhisperFiles(ModelPaths.whisperDir(filesDir))
+        assertTrue(resolved.isReady)
+        assertEquals("base-encoder.int8.onnx", resolved.encoderFile?.name)
+        assertEquals("base", resolved.modelLabel)
+
+        val doublePacked = buildZip(mapOf("kokoro-int8-en-v0_19.tar" to byteArrayOf(1, 2, 3)))
+        val warned = ModelImporter.importFromStream(
+            filesDir, "kokoro-int8-en-v0_19.zip", ByteArrayInputStream(doublePacked)
+        )
+        assertFalse(warned.ok)
+        assertTrue(warned.message.contains("unextracted archive"))
+    }
+
     private fun buildZip(entries: Map<String, ByteArray>): ByteArray {
         val baos = ByteArrayOutputStream()
         ZipOutputStream(baos).use { zos ->

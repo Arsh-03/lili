@@ -101,14 +101,14 @@ class DialectNormalizer(
 
     companion object {
         private val MULTI_SPACE = Regex("\\s+")
-        private val EDGE_PUNCT = Regex("^[^a-zA-Z0-9]+|[^a-zA-Z0-9]+$")
+        private val EDGE_PUNCT = Regex("^[^\\p{L}\\p{M}\\p{N}]+|[^\\p{L}\\p{M}\\p{N}]+$")
 
         private val AFFIRMATIVE_WORDS = setOf(
             // English
             "yes", "yeah", "yep", "sure", "ok", "okay", "confirm", "do it",
-            // Hindi / Dakhni / Belgaum Hindi
+            // Hindi / Dakhni / Belgaum Hindi (Roman + Devanagari)
             "haan", "ha", "han", "ji", "thik hai", "theek hai", "kar do", "kardo",
-            "chalega", "sahi hai", "bilkul",
+            "chalega", "sahi hai", "bilkul", "हां", "हाँ", "जी", "ठीक है", "कर दो",
             // Marathi / Kannada border words
             "ho", "hoy", "howdu", "haudu", "sari"
         )
@@ -116,13 +116,33 @@ class DialectNormalizer(
         private val NEGATIVE_WORDS = setOf(
             // English
             "no", "nope", "cancel", "stop", "don't", "dont",
-            // Hindi / Dakhni / Belgaum Hindi
+            // Hindi / Dakhni / Belgaum Hindi (Roman + Devanagari)
             "nahi", "na", "mat kar", "mat", "rehne do", "band kar", "chhod do",
+            "नहीं", "ना", "मत कर", "बंद कर", "रुक",
             // Marathi / Kannada border words
             "nako", "illa", "beda", "byada"
         )
 
         private val BUILTIN_PHRASES = mapOf(
+            // Devanagari Hindi phrases (for multilingual Whisper output)
+            "टॉर्च ऑन कर" to "turn on flashlight",
+            "टॉर्च चालू कर" to "turn on flashlight",
+            "टॉर्च ऑन" to "turn on flashlight",
+            "टॉर्च बंद कर" to "turn off flashlight",
+            "टॉर्च ऑफ कर" to "turn off flashlight",
+            "फ्लैशलाइट ऑन कर" to "turn on flashlight",
+            "फ्लैशलाइट बंद कर" to "turn off flashlight",
+            "कैमरा खोलो" to "open camera",
+            "सेटिंग्स खोलो" to "open settings",
+            "सेटिंग खोलो" to "open settings",
+            "वाईफाई ऑन कर" to "turn on wifi",
+            "वाईफाई बंद कर" to "turn off wifi",
+            "ब्लूटूथ ऑन कर" to "turn on bluetooth",
+            "ब्लूटूथ बंद कर" to "turn off bluetooth",
+            "नीचे जाओ" to "scroll down",
+            "ऊपर जाओ" to "scroll up",
+            "क्या दिख रहा है" to "inspect camera describe what is visible",
+            "ये क्या है" to "inspect camera identify this object",
             // System & UI actions
             "camera kholo" to "open camera",
             "camera chalu kar" to "open camera",

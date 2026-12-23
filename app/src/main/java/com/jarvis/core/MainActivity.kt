@@ -42,7 +42,10 @@ import androidx.core.content.ContextCompat
 import com.jarvis.core.agent.AgentLoopController
 import com.jarvis.core.agent.DialectNormalizer
 import com.jarvis.core.agent.FallbackLlmManager
+import com.jarvis.core.audio.SttAvailability
 import com.jarvis.core.audio.TtsAvailability
+import com.jarvis.core.audio.WhisperMode
+import com.jarvis.core.audio.WhisperSttEngine
 import com.jarvis.core.native.NativeBridge
 import com.jarvis.core.service.JarvisAccessibilityService
 import com.jarvis.core.service.VoiceForegroundService
@@ -84,6 +87,7 @@ class MainActivity : ComponentActivity() {
         val fallbackManager = app.fallbackManager
         val dialectNormalizer = app.dialectNormalizer
         val ttsEngine = app.ttsEngine
+        val whisperEngine = app.whisperEngine
 
         mirageController.attachLifecycleOwner(this)
 
@@ -98,6 +102,19 @@ class MainActivity : ComponentActivity() {
                             mirageController = mirageController,
                             fallbackManager = fallbackManager,
                             dialectNormalizer = dialectNormalizer,
+                            whisperEngine = whisperEngine,
+                            initialUseWhisper = app.useWhisperWhenReady,
+                            onSetUseWhisper = { enabled ->
+                                app.useWhisperWhenReady = enabled
+                                if (!enabled) whisperEngine.release()
+                            },
+                            onSetWhisperMode = { mode -> app.setWhisperMode(mode) },
+                            onUnloadWhisper = {
+                                app.agentScope.launch {
+                                    whisperEngine.release()
+                                    memoryMonitor.refresh()
+                                }
+                            },
                             onUnloadFallback = {
                                 app.agentScope.launch {
                                     fallbackManager.unloadNow()
@@ -233,6 +250,11 @@ private fun DiagnosticsScreen(
     mirageController: MirageController,
     fallbackManager: FallbackLlmManager,
     dialectNormalizer: DialectNormalizer,
+    whisperEngine: WhisperSttEngine,
+    initialUseWhisper: Boolean,
+    onSetUseWhisper: (Boolean) -> Unit,
+    onSetWhisperMode: (WhisperMode) -> Unit,
+    onUnloadWhisper: () -> Unit,
     onUnloadFallback: () -> Unit,
     ttsAvailabilityProvider: () -> String,
     ttsMissingProvider: () -> List<String>,
@@ -262,6 +284,10 @@ private fun DiagnosticsScreen(
     var initResult by remember { mutableStateOf(NativeBridge.initializeModels(modelsDirPath)) }
     var ttsStatus by remember { mutableStateOf(ttsAvailabilityProvider()) }
     var ttsMissing by remember { mutableStateOf(ttsMissingProvider()) }
+    var whisperStatus by remember { mutableStateOf(whisperEngine.checkAvailability().name) }
+    var whisperLabel by remember { mutableStateOf(whisperEngine.activeModelLabel()) }
+    var useWhisper by remember { mutableStateOf(initialUseWhisper) }
+    var whisperMode by remember { mutableStateOf(whisperEngine.mode) }
     var ttsNote by remember { mutableStateOf("") }
     var importNote by remember { mutableStateOf("") }
     var testCommand by remember { mutableStateOf("") }
@@ -277,6 +303,8 @@ private fun DiagnosticsScreen(
         initResult = NativeBridge.initializeModels(modelsDirPath)
         ttsStatus = ttsAvailabilityProvider()
         ttsMissing = ttsMissingProvider()
+        whisperStatus = whisperEngine.checkAvailability().name
+        whisperLabel = whisperEngine.activeModelLabel()
     }
 
     Column(
@@ -304,6 +332,10 @@ private fun DiagnosticsScreen(
                 Text("whistle.cact: file=${initResult.whistleFilePresent}, loaded=${initResult.whistleLoaded}")
                 Text("mirage.cact: file=${initResult.mirageFilePresent}, loaded=${initResult.mirageLoaded}")
                 Text("needle3.cact: file=${initResult.needleFilePresent}, loaded=${initResult.needleLoaded}")
+                Text("Whisper STT (sherpa): $whisperStatus ($whisperLabel)")
+                if (whisperStatus == SttAvailability.INIT_FAILED.name && whisperEngine.lastError != null) {
+                    Text("Whisper Error: ${whisperEngine.lastError}", style = MaterialTheme.typography.bodySmall)
+                }
                 Text("Kokoro TTS: $ttsStatus")
                 if (ttsStatus == TtsAvailability.MISSING_KOKORO_MODEL_FILES.name && ttsMissing.isNotEmpty()) {
                     Text(
@@ -326,7 +358,7 @@ private fun DiagnosticsScreen(
                 }
                 Text("Storage: files/models (app-private)", style = MaterialTheme.typography.labelSmall)
                 Button(onClick = onImportModel, modifier = Modifier.fillMaxWidth()) {
-                    Text("Import Model / Kokoro (.cact, .zip, .onnx)")
+                    Text("Import Model (.cact, Kokoro/Whisper .zip)")
                 }
                 OutlinedButton(
                     onClick = {
@@ -347,7 +379,7 @@ private fun DiagnosticsScreen(
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Voice Ears (16 kHz PCM + VAD)", fontWeight = FontWeight.SemiBold)
                 Text("Running: ${voiceState.isRunning} (${voiceState.status})")
-                Text("RMS Energy: ${formatOne(voiceState.lastRms)}")
+                Text("Active STT: ${voiceState.activeEngine} | RMS: ${formatOne(voiceState.lastRms)}")
                 if (voiceState.lastTranscript.isNotEmpty()) {
                     Text("Last Transcript: ${voiceState.lastTranscript}")
                 }
@@ -363,6 +395,28 @@ private fun DiagnosticsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onStartVoice) { Text("Start Voice") }
                     OutlinedButton(onClick = onStopVoice) { Text("Stop Voice") }
+                }
+                Text("STT Backend & Whisper Mode:", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        useWhisper = true
+                        onSetUseWhisper(true)
+                    }) { Text(if (useWhisper) "Whisper ✓" else "Whisper") }
+                    OutlinedButton(onClick = {
+                        useWhisper = false
+                        onSetUseWhisper(false)
+                    }) { Text(if (!useWhisper) "Whistle ✓" else "Whistle") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        whisperMode = WhisperMode.ENGLISH
+                        onSetWhisperMode(WhisperMode.ENGLISH)
+                    }) { Text(if (whisperMode == WhisperMode.ENGLISH) "EN ✓" else "EN") }
+                    OutlinedButton(onClick = {
+                        whisperMode = WhisperMode.AUTO_TRANSLATE
+                        onSetWhisperMode(WhisperMode.AUTO_TRANSLATE)
+                    }) { Text(if (whisperMode == WhisperMode.AUTO_TRANSLATE) "Auto→EN ✓" else "Auto→EN") }
+                    OutlinedButton(onClick = onUnloadWhisper) { Text("Unload") }
                 }
             }
         }
@@ -548,6 +602,8 @@ private fun DiagnosticsScreen(
                     initResult = NativeBridge.initializeModels(modelsDirPath)
                     ttsStatus = ttsAvailabilityProvider()
                     ttsMissing = ttsMissingProvider()
+                    whisperStatus = whisperEngine.checkAvailability().name
+                    whisperLabel = whisperEngine.activeModelLabel()
                 },
                 modifier = Modifier.weight(1f)
             ) {

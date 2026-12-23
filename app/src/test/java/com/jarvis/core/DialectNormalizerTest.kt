@@ -83,4 +83,13 @@ class DialectNormalizerTest {
         assertEquals("open calendar", result.normalized)
         assertEquals("PASSTHROUGH", result.source)
     }
+
+    @Test
+    fun normalizesDevanagariHindiCommandsAndConfirmations() {
+        val normalizer = DialectNormalizer()
+        assertEquals("turn on flashlight", normalizer.normalize("टॉर्च ऑन कर").normalized)
+        assertEquals("open camera", normalizer.normalize("कैमरा खोलो!").normalized)
+        assertTrue(DialectNormalizer.isAffirmative("हां"))
+        assertTrue(DialectNormalizer.isNegative("नहीं"))
+    }
 }

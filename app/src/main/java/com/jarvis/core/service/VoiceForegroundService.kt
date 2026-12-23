@@ -35,6 +35,7 @@ import org.json.JSONObject
 data class VoiceServiceState(
     val isRunning: Boolean = false,
     val status: String = "STOPPED",
+    val activeEngine: String = "WHISTLE",
     val lastRms: Double = 0.0,
     val lastTranscript: String = "",
     val lastNormalizedTranscript: String = "",
@@ -43,7 +44,8 @@ data class VoiceServiceState(
 
 /**
  * Continuous local 16 kHz mono PCM voice capture service.
- * Strictly offline: feeds VAD-chunked audio (<30s) directly to Whistle via JNI.
+ * Strictly offline: feeds VAD-chunked audio (<30s) to Whisper (if enabled & imported)
+ * or falls back seamlessly to Whistle via JNI.
  */
 class VoiceForegroundService : Service() {
     companion object {
@@ -61,6 +63,10 @@ class VoiceForegroundService : Service() {
         /** Wired by Phase 4 ConfidenceRouter to handle real transcribed text. */
         @Volatile
         var onTranscript: ((String) -> Unit)? = null
+
+        /** Optional higher-accuracy STT backend (e.g. sherpa-onnx Whisper). Return null to use Whistle. */
+        @Volatile
+        var customTranscriber: ((ShortArray, Int) -> Pair<String, String>?)? = null
 
         /** Optional local Belgaum Hindi / code-mix normalizer (zero-RAM rewrite before routing). */
         @Volatile
@@ -210,6 +216,24 @@ class VoiceForegroundService : Service() {
     }
 
     private fun handleSpeechChunk(pcmChunk: ShortArray) {
+        val customResult = customTranscriber?.invoke(pcmChunk, SAMPLE_RATE)
+        if (customResult != null) {
+            val (engineLabel, customText) = customResult
+            val trimmed = customText.trim()
+            if (trimmed.isNotEmpty()) {
+                val normalized = dialectNormalizer.normalize(trimmed).normalized
+                _state.value = _state.value.copy(
+                    status = "LISTENING",
+                    activeEngine = engineLabel,
+                    lastTranscript = trimmed,
+                    lastNormalizedTranscript = normalized,
+                    lastError = null
+                )
+                onTranscript?.invoke(normalized)
+            }
+            return
+        }
+
         if (!NativeBridge.isLibraryLoaded()) {
             _state.value = _state.value.copy(
                 status = "ENGINE_NOT_LOADED",
@@ -241,6 +265,7 @@ class VoiceForegroundService : Service() {
             val normalized = dialectNormalizer.normalize(text).normalized
             _state.value = _state.value.copy(
                 status = "LISTENING",
+                activeEngine = "WHISTLE",
                 lastTranscript = text,
                 lastNormalizedTranscript = normalized,
                 lastError = null

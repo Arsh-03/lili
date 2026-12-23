@@ -14,11 +14,12 @@ data class ModelImportResult(
 
 /**
  * Pure-Kotlin importer routing `.cact` models, fallback `.cact` models,
- * loose Kokoro files, and Kokoro `.zip` bundles into app-private storage.
- * Protects against zip-slip path traversal attacks.
+ * loose Kokoro/Whisper files, and Kokoro/Whisper `.zip` bundles into app-private storage.
+ * Protects against zip-slip path traversal and detects double-packed `.tar`/`.bz2` zips.
  */
 object ModelImporter {
     private val KOKORO_EXACT_FILES = setOf("voices.bin", "tokens.txt")
+    private val ARCHIVE_EXTENSIONS = listOf(".tar.bz2", ".tar.gz", ".tgz", ".tar", ".bz2", ".7z", ".zip")
 
     fun importFromStream(
         filesDir: File,
@@ -40,19 +41,31 @@ object ModelImporter {
             }
 
             lower.endsWith(".zip") -> {
-                extractKokoroZip(inputStream, ModelPaths.kokoroDir(filesDir))
+                extractModelZip(inputStream, filesDir)
+            }
+
+            ModelPaths.isWhisperLooseFileName(cleanName) -> {
+                copySingleFile(
+                    inputStream,
+                    File(ModelPaths.whisperDir(filesDir), cleanName),
+                    labelPrefix = "whisper/"
+                )
             }
 
             lower.endsWith(".onnx") ||
                 lower in KOKORO_EXACT_FILES ||
                 (lower.startsWith("lexicon") && lower.endsWith(".txt")) -> {
-                copySingleFile(inputStream, File(ModelPaths.kokoroDir(filesDir), cleanName), labelPrefix = "kokoro/")
+                copySingleFile(
+                    inputStream,
+                    File(ModelPaths.kokoroDir(filesDir), cleanName),
+                    labelPrefix = "kokoro/"
+                )
             }
 
             else -> {
                 ModelImportResult(
                     ok = false,
-                    message = "Skipped '$cleanName' (pick .cact, kokoro .zip, .onnx, voices.bin, tokens.txt, or lexicon*.txt)"
+                    message = "Skipped '$cleanName' (pick .cact, Kokoro/Whisper .zip, .onnx, voices.bin, tokens.txt, or lexicon*.txt)"
                 )
             }
         }
@@ -80,15 +93,17 @@ object ModelImporter {
     }
 
     /**
-     * Extracts a zip archive into [kokoroDir], automatically stripping a single top-level
-     * wrapper folder (such as `kokoro-int8-en-v0_19/`) if all entries share one.
+     * Extracts a zip archive, auto-detecting whether it contains a Whisper STT bundle
+     * or a Kokoro TTS bundle, unwrapping a single top-level wrapper folder if present.
      */
-    internal fun extractKokoroZip(inputStream: InputStream, kokoroDir: File): ModelImportResult {
-        val tempDir = File(kokoroDir.parentFile, ".kokoro_extract_${System.nanoTime()}")
+    internal fun extractModelZip(inputStream: InputStream, filesDir: File): ModelImportResult {
+        val modelsRoot = ModelPaths.modelsDir(filesDir)
+        val tempDir = File(modelsRoot, ".zip_extract_${System.nanoTime()}")
         return try {
             tempDir.mkdirs()
             val canonicalTemp = tempDir.canonicalFile
             var extractedCount = 0
+            val extractedNames = mutableListOf<String>()
 
             ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
                 while (true) {
@@ -118,6 +133,7 @@ object ModelImporter {
                         target.parentFile?.mkdirs()
                         target.outputStream().use { out -> zis.copyTo(out) }
                         extractedCount++
+                        if (extractedNames.size < 5) extractedNames.add(target.name)
                     }
                     zis.closeEntry()
                 }
@@ -125,6 +141,17 @@ object ModelImporter {
 
             if (extractedCount == 0) {
                 return ModelImportResult(ok = false, message = "Zip archive was empty.")
+            }
+
+            // Detect common mistake: zipping an unextracted .tar / .tar.bz2 archive.
+            if (extractedCount == 1) {
+                val singleLower = extractedNames.first().lowercase(Locale.US)
+                if (ARCHIVE_EXTENSIONS.any { singleLower.endsWith(it) }) {
+                    return ModelImportResult(
+                        ok = false,
+                        message = "Zip contains unextracted archive '${extractedNames.first()}'. Extract it completely first, then zip the folder containing the .onnx files."
+                    )
+                }
             }
 
             // If zip had a single top-level wrapper folder (e.g. kokoro-int8-en-v0_19/), unwrap it.
@@ -135,16 +162,33 @@ object ModelImporter {
                 tempDir
             }
 
-            kokoroDir.mkdirs()
-            moveRecursively(sourceRoot, kokoroDir)
+            val lowerFiles = sourceRoot.listFiles().orEmpty().map { it.name.lowercase(Locale.US) }
+            val isWhisperBundle = lowerFiles.any { it.contains("-encoder") && it.endsWith(".onnx") } &&
+                lowerFiles.any { it.contains("-decoder") && it.endsWith(".onnx") }
 
-            val resolved = ModelPaths.resolveKokoroFiles(kokoroDir)
-            val statusMsg = if (resolved.isReady) {
-                "Imported Kokoro zip ($extractedCount files) — READY!"
+            if (isWhisperBundle) {
+                val whisperDir = ModelPaths.whisperDir(filesDir).apply { mkdirs() }
+                // Clean old Whisper weights so encoder/decoder/tokens stay from the same model.
+                whisperDir.listFiles()?.forEach { it.deleteRecursively() }
+                moveRecursively(sourceRoot, whisperDir)
+                val resolved = ModelPaths.resolveWhisperFiles(whisperDir)
+                val statusMsg = if (resolved.isReady) {
+                    "Imported Whisper STT '${resolved.modelLabel}' ($extractedCount files) — READY!"
+                } else {
+                    "Imported Whisper zip ($extractedCount files). Still missing: ${resolved.missingItems().joinToString(", ")}"
+                }
+                ModelImportResult(ok = true, message = statusMsg, importedFiles = extractedCount)
             } else {
-                "Imported zip ($extractedCount files). Still missing: ${resolved.missingItems().joinToString(", ")}"
+                val kokoroDir = ModelPaths.kokoroDir(filesDir).apply { mkdirs() }
+                moveRecursively(sourceRoot, kokoroDir)
+                val resolved = ModelPaths.resolveKokoroFiles(kokoroDir)
+                val statusMsg = if (resolved.isReady) {
+                    "Imported Kokoro zip ($extractedCount files) — READY!"
+                } else {
+                    "Imported zip ($extractedCount files). Still missing: ${resolved.missingItems().joinToString(", ")}"
+                }
+                ModelImportResult(ok = true, message = statusMsg, importedFiles = extractedCount)
             }
-            ModelImportResult(ok = true, message = statusMsg, importedFiles = extractedCount)
         } catch (t: Throwable) {
             ModelImportResult(ok = false, message = "Zip import failed: ${t.message}")
         } finally {

@@ -20,7 +20,10 @@ import com.jarvis.core.agent.ToolExecutionResult
 import com.jarvis.core.agent.ToolExecutor
 import com.jarvis.core.agent.ToolRegistry
 import com.jarvis.core.audio.KokoroTtsEngine
+import com.jarvis.core.audio.SttAvailability
 import com.jarvis.core.audio.TtsAvailability
+import com.jarvis.core.audio.WhisperMode
+import com.jarvis.core.audio.WhisperSttEngine
 import com.jarvis.core.memory.MemoryMonitor
 import com.jarvis.core.native.NativeBridge
 import com.jarvis.core.service.JarvisAccessibilityService
@@ -43,6 +46,12 @@ class JarvisApp : Application() {
 
     lateinit var ttsEngine: KokoroTtsEngine
         private set
+
+    lateinit var whisperEngine: WhisperSttEngine
+        private set
+
+    @Volatile
+    var useWhisperWhenReady: Boolean = true
 
     lateinit var mirageController: MirageController
         private set
@@ -67,6 +76,7 @@ class JarvisApp : Application() {
         memoryMonitor.refresh()
 
         ttsEngine = KokoroTtsEngine(this, ModelPaths.kokoroDir(filesDir))
+        whisperEngine = WhisperSttEngine(this, ModelPaths.whisperDir(filesDir))
         mirageController = MirageController(this)
 
         val aliasStore = PrefixedAliasStore(SharedPrefsKeyValueBackend(localStore))
@@ -115,11 +125,27 @@ class JarvisApp : Application() {
         )
 
         VoiceForegroundService.dialectNormalizer = dialectNormalizer
+        VoiceForegroundService.customTranscriber = { pcm, sampleRate ->
+            if (useWhisperWhenReady && whisperEngine.checkAvailability() == SttAvailability.READY) {
+                val text = whisperEngine.transcribe(pcm, sampleRate)
+                if (text != null) {
+                    "WHISPER (${whisperEngine.mode.label})" to text
+                } else {
+                    null // fall back cleanly to Whistle
+                }
+            } else {
+                null
+            }
+        }
         VoiceForegroundService.onTranscript = { normalized ->
             agentScope.launch {
                 agentController.processCommand(normalized, alreadyNormalized = true)
             }
         }
+    }
+
+    fun setWhisperMode(mode: WhisperMode) {
+        whisperEngine.mode = mode
     }
 
     fun resolveFallbackModelPath(): String {

@@ -27,23 +27,47 @@ data class KokoroResolvedFiles(
     }
 }
 
+data class WhisperResolvedFiles(
+    val encoderFile: File?,
+    val decoderFile: File?,
+    val tokensFile: File?
+) {
+    val isReady: Boolean
+        get() = encoderFile != null && decoderFile != null && tokensFile != null
+
+    val modelLabel: String
+        get() = encoderFile?.name?.substringBefore("-encoder") ?: "none"
+
+    fun missingItems(): List<String> {
+        val missing = mutableListOf<String>()
+        if (encoderFile == null) missing.add("*-encoder.int8.onnx")
+        if (decoderFile == null) missing.add("*-decoder.int8.onnx")
+        if (tokensFile == null) missing.add("*-tokens.txt")
+        return missing
+    }
+}
+
 /**
  * Centralized app-private model storage layout (zero scoped-storage / external permissions needed).
  *
  * Layout under `<app filesDir>/models/`:
  * - `whistle.cact`, `mirage.cact`, `needle3.cact` (resident Cactus models)
  * - `kokoro/` (model.int8.onnx or model.onnx, voices.bin, tokens.txt, espeak-ng-data/ or lexicon*.txt)
+ * - `whisper/` (*-encoder.int8.onnx, *-decoder.int8.onnx, *-tokens.txt via sherpa-onnx)
  * - `fallback/` (qwen3.5-2b-int4.cact or gemma4-e2b-int4.cact)
  */
 object ModelPaths {
     const val MODELS_SUBDIR = "models"
     const val KOKORO_SUBDIR = "kokoro"
+    const val WHISPER_SUBDIR = "whisper"
     const val FALLBACK_SUBDIR = "fallback"
     const val DEFAULT_FALLBACK_FILENAME = "qwen3.5-2b-int4.cact"
 
     fun modelsDir(filesDir: File): File = File(filesDir, MODELS_SUBDIR)
 
     fun kokoroDir(filesDir: File): File = File(modelsDir(filesDir), KOKORO_SUBDIR)
+
+    fun whisperDir(filesDir: File): File = File(modelsDir(filesDir), WHISPER_SUBDIR)
 
     fun fallbackDir(filesDir: File): File = File(modelsDir(filesDir), FALLBACK_SUBDIR)
 
@@ -53,6 +77,7 @@ object ModelPaths {
     fun ensureDirectories(filesDir: File): File {
         val root = modelsDir(filesDir).apply { mkdirs() }
         kokoroDir(filesDir).mkdirs()
+        whisperDir(filesDir).mkdirs()
         fallbackDir(filesDir).mkdirs()
         return root
     }
@@ -88,9 +113,32 @@ object ModelPaths {
         )
     }
 
+    /**
+     * Resolves sherpa-onnx Whisper files inside [whisperDir], preferring int8 quantized weights.
+     */
+    fun resolveWhisperFiles(whisperDir: File): WhisperResolvedFiles {
+        val files = whisperDir.listFiles()?.filter { it.isFile && it.length() > 0L }.orEmpty()
+        val encoder = files.firstOrNull { it.name.lowercase().endsWith("-encoder.int8.onnx") }
+            ?: files.firstOrNull { it.name.lowercase().endsWith("-encoder.onnx") }
+        val decoder = files.firstOrNull { it.name.lowercase().endsWith("-decoder.int8.onnx") }
+            ?: files.firstOrNull { it.name.lowercase().endsWith("-decoder.onnx") }
+        val tokens = files.firstOrNull { it.name.lowercase().endsWith("-tokens.txt") }
+            ?: files.firstOrNull { it.name.lowercase() == "tokens.txt" }
+        return WhisperResolvedFiles(encoder, decoder, tokens)
+    }
+
     fun isFallbackCactName(fileName: String): Boolean {
         val lower = fileName.trim().lowercase()
         if (!lower.endsWith(".cact")) return false
         return lower.contains("qwen") || lower.contains("gemma") || lower.contains("fallback")
+    }
+
+    fun isWhisperLooseFileName(fileName: String): Boolean {
+        val lower = fileName.trim().lowercase()
+        return lower.endsWith("-encoder.int8.onnx") ||
+            lower.endsWith("-encoder.onnx") ||
+            lower.endsWith("-decoder.int8.onnx") ||
+            lower.endsWith("-decoder.onnx") ||
+            lower.endsWith("-tokens.txt")
     }
 }
