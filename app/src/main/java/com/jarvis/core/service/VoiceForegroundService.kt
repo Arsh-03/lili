@@ -11,12 +11,17 @@ import android.content.pm.PackageManager
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jarvis.core.MainActivity
 import com.jarvis.core.agent.DialectNormalizer
+import com.jarvis.core.agent.WakeGateResult
+import com.jarvis.core.agent.WakePhraseGate
 import com.jarvis.core.audio.VadChunker
 import com.jarvis.core.audio.WakeWordDetector
 import com.jarvis.core.native.NativeBridge
@@ -36,6 +41,8 @@ data class VoiceServiceState(
     val isRunning: Boolean = false,
     val status: String = "STOPPED",
     val activeEngine: String = "WHISTLE",
+    val dspStatus: String = "none",
+    val wakeRequired: Boolean = true,
     val lastRms: Double = 0.0,
     val lastTranscript: String = "",
     val lastNormalizedTranscript: String = "",
@@ -72,6 +79,19 @@ class VoiceForegroundService : Service() {
         @Volatile
         var dialectNormalizer: DialectNormalizer = DialectNormalizer()
 
+        /** Require saying "Lili" / "Hey Lili" before executing voice commands (stops false triggers). */
+        @Volatile
+        var requireWakePhrase: Boolean = true
+
+        /** Bypass wake word while answering a pending yes/no confirmation prompt. */
+        @Volatile
+        var isConfirmationPending: (() -> Boolean)? = null
+
+        fun setWakeRequired(required: Boolean) {
+            requireWakePhrase = required
+            _state.value = _state.value.copy(wakeRequired = required)
+        }
+
         /** Optional future openWakeWord detector hook (null = direct VAD mode). */
         @Volatile
         var wakeWordDetector: WakeWordDetector? = null
@@ -79,7 +99,7 @@ class VoiceForegroundService : Service() {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var captureJob: Job? = null
-    private val vadChunker = VadChunker(sampleRate = SAMPLE_RATE)
+    private val vadChunker = VadChunker(sampleRate = SAMPLE_RATE, maxClipMs = 8_000)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -171,7 +191,46 @@ class VoiceForegroundService : Service() {
             return
         }
 
-        _state.value = VoiceServiceState(isRunning = true, status = "LISTENING")
+        val activeEffects = mutableListOf<String>()
+        val sessionId = recorder.audioSessionId
+        val ns = try {
+            if (NoiseSuppressor.isAvailable()) {
+                NoiseSuppressor.create(sessionId)?.apply {
+                    enabled = true
+                    if (enabled) activeEffects.add("NS")
+                }
+            } else null
+        } catch (_: Throwable) {
+            null
+        }
+        val agc = try {
+            if (AutomaticGainControl.isAvailable()) {
+                AutomaticGainControl.create(sessionId)?.apply {
+                    enabled = true
+                    if (enabled) activeEffects.add("AGC")
+                }
+            } else null
+        } catch (_: Throwable) {
+            null
+        }
+        val aec = try {
+            if (AcousticEchoCanceler.isAvailable()) {
+                AcousticEchoCanceler.create(sessionId)?.apply {
+                    enabled = true
+                    if (enabled) activeEffects.add("AEC")
+                }
+            } else null
+        } catch (_: Throwable) {
+            null
+        }
+        val dspLabel = if (activeEffects.isEmpty()) "none" else activeEffects.joinToString("+")
+
+        _state.value = VoiceServiceState(
+            isRunning = true,
+            status = "LISTENING",
+            dspStatus = dspLabel,
+            wakeRequired = requireWakePhrase
+        )
         vadChunker.reset()
 
         captureJob = scope.launch {
@@ -204,6 +263,9 @@ class VoiceForegroundService : Service() {
                     }
                 }
             } finally {
+                try { ns?.release() } catch (_: Throwable) {}
+                try { agc?.release() } catch (_: Throwable) {}
+                try { aec?.release() } catch (_: Throwable) {}
                 try {
                     recorder.stop()
                 } catch (_: IllegalStateException) {
@@ -219,18 +281,7 @@ class VoiceForegroundService : Service() {
         val customResult = customTranscriber?.invoke(pcmChunk, SAMPLE_RATE)
         if (customResult != null) {
             val (engineLabel, customText) = customResult
-            val trimmed = customText.trim()
-            if (trimmed.isNotEmpty() && !isNoiseHallucination(trimmed)) {
-                val normalized = dialectNormalizer.normalize(trimmed).normalized
-                _state.value = _state.value.copy(
-                    status = "LISTENING",
-                    activeEngine = engineLabel,
-                    lastTranscript = trimmed,
-                    lastNormalizedTranscript = normalized,
-                    lastError = null
-                )
-                onTranscript?.invoke(normalized)
-            }
+            dispatchRecognizedText(engineLabel, customText)
             return
         }
 
@@ -261,17 +312,51 @@ class VoiceForegroundService : Service() {
         }
 
         val text = json.optString("text", "").trim()
-        if (text.isNotEmpty() && !isNoiseHallucination(text)) {
-            val normalized = dialectNormalizer.normalize(text).normalized
-            _state.value = _state.value.copy(
-                status = "LISTENING",
-                activeEngine = "WHISTLE",
-                lastTranscript = text,
-                lastNormalizedTranscript = normalized,
-                lastError = null
-            )
-            onTranscript?.invoke(normalized)
+        dispatchRecognizedText("WHISTLE", text)
+    }
+
+    private fun dispatchRecognizedText(engineLabel: String, rawText: String) {
+        val trimmed = rawText.trim()
+        if (trimmed.isEmpty() || isNoiseHallucination(trimmed)) return
+
+        val bypassWake = !requireWakePhrase || (isConfirmationPending?.invoke() == true)
+        val commandText = if (bypassWake) {
+            trimmed
+        } else {
+            when (val gate = WakePhraseGate.filter(trimmed)) {
+                is WakeGateResult.WakeMatched -> gate.command
+                WakeGateResult.WakeOnly -> {
+                    _state.value = _state.value.copy(
+                        status = "LISTENING",
+                        activeEngine = engineLabel,
+                        lastTranscript = trimmed,
+                        lastNormalizedTranscript = "(wake heard — say your command)",
+                        lastError = null
+                    )
+                    return
+                }
+                WakeGateResult.Ignored -> {
+                    _state.value = _state.value.copy(
+                        status = "LISTENING",
+                        activeEngine = engineLabel,
+                        lastTranscript = trimmed,
+                        lastNormalizedTranscript = "(ignored — say \"Lili\" first)",
+                        lastError = null
+                    )
+                    return
+                }
+            }
         }
+
+        val normalized = dialectNormalizer.normalize(commandText).normalized
+        _state.value = _state.value.copy(
+            status = "LISTENING",
+            activeEngine = engineLabel,
+            lastTranscript = trimmed,
+            lastNormalizedTranscript = normalized,
+            lastError = null
+        )
+        onTranscript?.invoke(normalized)
     }
 
     private fun isNoiseHallucination(text: String): Boolean {

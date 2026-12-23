@@ -130,6 +130,10 @@ class JarvisApp : Application() {
         )
 
         VoiceForegroundService.dialectNormalizer = dialectNormalizer
+        VoiceForegroundService.isConfirmationPending = {
+            agentController.state.value.pendingPrompt != null
+        }
+        VoiceForegroundService.setWakeRequired(true)
         VoiceForegroundService.customTranscriber = { pcm, sampleRate ->
             if (useWhisperWhenReady && whisperEngine.checkAvailability() == SttAvailability.READY) {
                 val text = whisperEngine.transcribe(pcm, sampleRate)

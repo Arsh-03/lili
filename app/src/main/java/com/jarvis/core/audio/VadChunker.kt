@@ -102,11 +102,16 @@ class VadChunker(
         if (frameIsSpeech) {
             trailingSilenceSamples = 0
             speechSamples += toCopy
+            // If continuous energy stays high (>3s), slowly adapt noise floor upward so steady
+            // background noise (fan, traffic, chatter) doesn't keep VAD stuck until maxClipMs.
+            if (adaptiveNoiseFloor && bufferLength > sampleRate * 3 && rms < noiseFloorRms * 5.0) {
+                noiseFloorRms = (noiseFloorRms * 0.96) + (rms * 0.04)
+            }
         } else {
             trailingSilenceSamples += safeCount
         }
 
-        // Force flush before exceeding Whistle's 30s limit.
+        // Force flush before exceeding max clip duration (8s for voice service, <30s Whistle limit).
         if (bufferLength >= maxClipSamples) {
             return flushChunk(ignoreMinLength = true)
         }

@@ -80,4 +80,17 @@ class VadChunkerTest {
         // First sample should come from the quiet lead-in pre-roll buffer (100), not clipped speech.
         assertTrue("Expected pre-roll sample 100, got ${chunk!![0]}", chunk!![0] == 100.toShort())
     }
+
+    @Test
+    fun steadyBackgroundNoiseDoesNotStayStuckPastCap() {
+        val vad = VadChunker(silenceHangoverMs = 400, minSpeechMs = 250, maxClipMs = 8_000)
+        var flushedAtFrame = -1
+        for (i in 0 until 90) {
+            if (vad.processFrame(frameOf(600)) != null) {
+                flushedAtFrame = i
+                break
+            }
+        }
+        assertTrue("Expected steady noise to flush within 8s, got frame $flushedAtFrame", flushedAtFrame in 1..80)
+    }
 }

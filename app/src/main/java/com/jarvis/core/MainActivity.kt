@@ -380,6 +380,7 @@ private fun DiagnosticsScreen(
                 Text("Voice Ears (16 kHz PCM + VAD)", fontWeight = FontWeight.SemiBold)
                 Text("Running: ${voiceState.isRunning} (${voiceState.status})")
                 Text("Active STT: ${voiceState.activeEngine} | RMS: ${formatOne(voiceState.lastRms)}")
+                Text("DSP: ${voiceState.dspStatus} | Mode: ${if (voiceState.wakeRequired) "Wake \"Lili\"" else "Direct (no wake)"}")
                 if (voiceState.lastTranscript.isNotEmpty()) {
                     Text("Last Transcript: ${voiceState.lastTranscript}")
                 }
@@ -395,6 +396,14 @@ private fun DiagnosticsScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Button(onClick = onStartVoice) { Text("Start Voice") }
                     OutlinedButton(onClick = onStopVoice) { Text("Stop Voice") }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { VoiceForegroundService.setWakeRequired(true) }) {
+                        Text(if (voiceState.wakeRequired) "Wake: \"Lili\" ✓" else "Wake: \"Lili\"")
+                    }
+                    OutlinedButton(onClick = { VoiceForegroundService.setWakeRequired(false) }) {
+                        Text(if (!voiceState.wakeRequired) "Direct ✓" else "Direct")
+                    }
                 }
                 Text("STT Backend & Whisper Mode:", style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

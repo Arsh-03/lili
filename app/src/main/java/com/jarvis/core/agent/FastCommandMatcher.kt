@@ -18,6 +18,9 @@ object FastCommandMatcher {
             .trimStart('.', '!', ',', '?')
             .trimEnd('.', '!', ',', '?')
             .replace("wi-fi", "wifi")
+            .replace("wi fi", "wifi")
+            .replace("flash light", "flashlight")
+            .replace("blue tooth", "bluetooth")
             .replace(DND_PHRASE_REGEX, "dnd")
         if (cmd.isEmpty()) return null
 
