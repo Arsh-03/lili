@@ -154,6 +154,105 @@ class AndroidToolActionHandler(
         )
     }
 
+    override fun globalAction(action: String): ToolExecutionResult {
+        val svc = JarvisAccessibilityService.instance
+            ?: return a11yNotConnected(ToolRegistry.GLOBAL_ACTION)
+        val ok = svc.performGlobalNavAction(action)
+        val detail = when {
+            !ok -> "Global action '$action' failed."
+            action == "home" -> "Went home (Android blocks force-stopping other apps)."
+            else -> "Performed $action."
+        }
+        return ToolExecutionResult(ok, ToolRegistry.GLOBAL_ACTION, detail)
+    }
+
+    override fun clickLabel(label: String): ToolExecutionResult {
+        val svc = JarvisAccessibilityService.instance
+            ?: return a11yNotConnected(ToolRegistry.CLICK_LABEL)
+        val pkg = svc.getCurrentPackage()
+        if (PackageGuard.isBlocked(pkg)) {
+            return blockedResult(ToolRegistry.CLICK_LABEL, pkg)
+        }
+        val ok = svc.clickNodeByLabel(label)
+        return ToolExecutionResult(
+            ok,
+            ToolRegistry.CLICK_LABEL,
+            if (ok) "Tapped '$label'." else "Could not find visible button '$label'."
+        )
+    }
+
+    override fun draftMessage(contact: String, message: String): ToolExecutionResult {
+        val svc = JarvisAccessibilityService.instance
+            ?: return a11yNotConnected(ToolRegistry.DRAFT_MESSAGE)
+        var pkg = svc.getCurrentPackage()
+        if (PackageGuard.isBlocked(pkg)) {
+            return blockedResult(ToolRegistry.DRAFT_MESSAGE, pkg)
+        }
+
+        // Open WhatsApp if not already in foreground.
+        if (!pkg.contains("whatsapp", ignoreCase = true)) {
+            val openRes = launchApp("whatsapp")
+            if (!openRes.ok) {
+                return ToolExecutionResult(false, ToolRegistry.DRAFT_MESSAGE, openRes.detail)
+            }
+            sleepQuietly(900L)
+            pkg = svc.getCurrentPackage()
+            if (PackageGuard.isBlocked(pkg)) {
+                return blockedResult(ToolRegistry.DRAFT_MESSAGE, pkg)
+            }
+        }
+
+        // Tap Search and enter contact name.
+        val tappedSearch = svc.clickNodeByLabel("Search")
+        if (tappedSearch) {
+            sleepQuietly(350L)
+        }
+        val typedContact = svc.inputTextIntoFirstEditable(contact)
+        if (!typedContact) {
+            return ToolExecutionResult(
+                false,
+                ToolRegistry.DRAFT_MESSAGE,
+                "Opened WhatsApp, but couldn't find the search box for '$contact'."
+            )
+        }
+        sleepQuietly(550L)
+
+        // Tap the matching contact row.
+        val openedChat = svc.clickNodeByLabel(contact)
+        if (!openedChat) {
+            return ToolExecutionResult(
+                false,
+                ToolRegistry.DRAFT_MESSAGE,
+                "Searched '$contact' in WhatsApp — please tap the right chat."
+            )
+        }
+        sleepQuietly(450L)
+
+        // Type draft message — NEVER auto-tap Send.
+        val typedMsg = svc.inputTextIntoFirstEditable(message)
+        return if (typedMsg) {
+            ToolExecutionResult(
+                true,
+                ToolRegistry.DRAFT_MESSAGE,
+                "Drafted message to $contact: \"$message\" (not sent — review & tap Send)."
+            )
+        } else {
+            ToolExecutionResult(
+                false,
+                ToolRegistry.DRAFT_MESSAGE,
+                "Opened chat with $contact, but couldn't focus the message input."
+            )
+        }
+    }
+
+    private fun sleepQuietly(ms: Long) {
+        try {
+            Thread.sleep(ms)
+        } catch (_: InterruptedException) {
+            // Continue.
+        }
+    }
+
     override fun toggleSystem(setting: String, state: String): ToolExecutionResult {
         val enable = (state == "on")
         return when (setting) {

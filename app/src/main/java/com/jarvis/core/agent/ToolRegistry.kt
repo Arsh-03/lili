@@ -15,6 +15,9 @@ object ToolRegistry {
     const val SCROLL_SCREEN = "scroll_screen"
     const val INSPECT_CAMERA = "inspect_camera"
     const val CAPTURE_PHOTO = "capture_photo"
+    const val GLOBAL_ACTION = "global_action"
+    const val CLICK_LABEL = "click_label"
+    const val DRAFT_MESSAGE = "draft_message"
     const val TOGGLE_SYSTEM = "toggle_system"
 
     private val COMPACT_SCHEMA_JSON = """
@@ -125,6 +128,54 @@ object ToolRegistry {
     "parameters": {
       "type": "object",
       "properties": {}
+    }
+  },
+  {
+    "name": "global_action",
+    "description": "Perform Android global navigation: home, back, recents, app_drawer, notifications, or quick_settings.",
+    "triggers": ["\\b(go\\s+home|go\\s+back|recents|switch\\s+app|app\\s+drawer|notifications|quick\\s+settings)\\b"],
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": ["home", "back", "recents", "app_drawer", "notifications", "quick_settings"],
+          "description": "global Android action to perform"
+        }
+      },
+      "required": ["action"]
+    }
+  },
+  {
+    "name": "click_label",
+    "description": "Tap a visible button or tab on the current screen by its text label (for example Shorts or Search).",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "label": {
+          "type": "string",
+          "description": "visible button or tab label to tap"
+        }
+      },
+      "required": ["label"]
+    }
+  },
+  {
+    "name": "draft_message",
+    "description": "Open a chat in WhatsApp for a contact and type a message draft without sending it.",
+    "parameters": {
+      "type": "object",
+      "properties": {
+        "contact": {
+          "type": "string",
+          "description": "contact name to search for"
+        },
+        "message": {
+          "type": "string",
+          "description": "message text to type as a draft"
+        }
+      },
+      "required": ["contact", "message"]
     }
   },
   {

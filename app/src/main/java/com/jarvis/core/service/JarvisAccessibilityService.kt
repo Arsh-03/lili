@@ -164,6 +164,119 @@ class JarvisAccessibilityService : AccessibilityService() {
         return dispatchGesture(gesture, null, null)
     }
 
+    fun performGlobalNavAction(action: String): Boolean {
+        return when (action.lowercase()) {
+            "home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+            "back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+            "recents" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+            "notifications" -> performGlobalAction(GLOBAL_ACTION_NOTIFICATIONS)
+            "quick_settings" -> performGlobalAction(GLOBAL_ACTION_QUICK_SETTINGS)
+            "app_drawer" -> {
+                performGlobalAction(GLOBAL_ACTION_HOME)
+                try {
+                    Thread.sleep(280L)
+                } catch (_: InterruptedException) {
+                    // Continue.
+                }
+                val metrics = resources.displayMetrics
+                val cx = metrics.widthPixels / 2f
+                val path = Path().apply {
+                    moveTo(cx, metrics.heightPixels * 0.85f)
+                    lineTo(cx, metrics.heightPixels * 0.25f)
+                }
+                val gesture = GestureDescription.Builder()
+                    .addStroke(GestureDescription.StrokeDescription(path, 0L, 260L))
+                    .build()
+                dispatchGesture(gesture, null, null)
+            }
+            else -> false
+        }
+    }
+
+    fun clickNodeByLabel(targetLabel: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (PackageGuard.isBlocked(pkg)) return false
+        val target = targetLabel.trim().lowercase()
+        if (target.isEmpty()) return false
+
+        var bestScore = 0
+        var bestNode: AccessibilityNodeInfo? = null
+
+        fun findClickableTarget(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+            var cur: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (cur != null && hops < 4) {
+                if (cur.isClickable && cur.isEnabled) return cur
+                cur = cur.parent
+                hops++
+            }
+            return null
+        }
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 40) return
+            if (node.isVisibleToUser) {
+                val text = node.text?.toString()?.trim()?.lowercase().orEmpty()
+                val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
+                val candidates = listOf(text, desc).filter { it.isNotEmpty() }
+                for (c in candidates) {
+                    val score = when {
+                        c == target -> 100
+                        c.startsWith(target) -> 80 - (c.length - target.length).coerceAtMost(20)
+                        c.contains(target) -> 55 - (c.length - target.length).coerceAtMost(20)
+                        else -> 0
+                    }
+                    if (score > bestScore) {
+                        val clickable = findClickableTarget(node)
+                        if (clickable != null) {
+                            bestScore = score
+                            bestNode = clickable
+                        }
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+            }
+        }
+
+        walk(root, 0)
+        return bestNode?.performAction(AccessibilityNodeInfo.ACTION_CLICK) ?: false
+    }
+
+    fun inputTextIntoFirstEditable(text: String): Boolean {
+        val root = rootInActiveWindow ?: return false
+        val pkg = root.packageName?.toString().orEmpty()
+        if (PackageGuard.isBlocked(pkg)) return false
+
+        var focusedMatch: AccessibilityNodeInfo? = null
+        var firstEditable: AccessibilityNodeInfo? = null
+
+        fun walk(node: AccessibilityNodeInfo?, depth: Int) {
+            if (node == null || depth > 40) return
+            if (node.isEditable && node.isEnabled && node.isVisibleToUser) {
+                if (node.isFocused) {
+                    focusedMatch = node
+                    return
+                }
+                if (firstEditable == null) firstEditable = node
+            }
+            for (i in 0 until node.childCount) {
+                walk(node.getChild(i), depth + 1)
+                if (focusedMatch != null) return
+            }
+        }
+
+        walk(root, 0)
+        val target = focusedMatch ?: firstEditable ?: return false
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
+        }
+        return target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+    }
+
     fun clickShutterButton(): Boolean {
         val root = rootInActiveWindow ?: return false
         val pkg = root.packageName?.toString().orEmpty()

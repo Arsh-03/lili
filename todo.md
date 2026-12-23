@@ -2,7 +2,7 @@
 
 Air-gapped Android Kotlin + Jetpack Compose + C++ JNI AI agent (`arm64-v8a`, **NO `INTERNET` permission**, `CACTUS_TELEMETRY=0`, 8 GB RAM target).
 
-> **Current baseline:** **`build-18`** (commit `730dcc0`). See [`docs/summary.md`](docs/summary.md) for the full changelog of completed features `01`–`15`.
+> **Current baseline:** **`build-19`** (Feature `16` pushed). See [`docs/summary.md`](docs/summary.md) for the full changelog of completed features `01`–`16`. *(Air/hand gestures via MediaPipe Hands intentionally dropped to avoid 150–300 MB extra RAM and continuous battery/camera overhead.)*
 
 ---
 
@@ -215,3 +215,4 @@ Goal: Add Google AI Edge Eloquent's underlying runtime (`LiteRT-LM` + `gemma-4-E
 | 13 | Neural Silero VAD & One-Tap `"Fix last heard"` UI | [`docs/13-silero-vad-and-quick-alias.md`](docs/13-silero-vad-and-quick-alias.md) |
 | 14 | WeSpeaker Voiceprint Lock (Only My Voice) | [`docs/14-wespeaker-voiceprint-lock.md`](docs/14-wespeaker-voiceprint-lock.md) |
 | 15 | Adaptive `Whisper small` ↔ `base` RAM Auto-Switcher | [`docs/15-adaptive-whisper-switcher.md`](docs/15-adaptive-whisper-switcher.md) |
+| 16 | Multi-Step Execution, Global Actions & Draft Messaging | [`docs/16-multi-step-and-global-actions.md`](docs/16-multi-step-and-global-actions.md) |

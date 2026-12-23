@@ -67,16 +67,28 @@ class ConfidenceRouterTest {
         val launch = ToolCall(ToolRegistry.LAUNCH_APP, """{"package_name":"settings"}""")
         val inspect = ToolCall(ToolRegistry.INSPECT_CAMERA, """{"query":"what is this"}""")
         val capture = ToolCall(ToolRegistry.CAPTURE_PHOTO, "{}")
+        val globalHome = ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"home"}""")
+        val safeTab = ToolCall(ToolRegistry.CLICK_LABEL, """{"label":"Shorts"}""")
+        val riskyTap = ToolCall(ToolRegistry.CLICK_LABEL, """{"label":"Send"}""")
+        val draft = ToolCall(ToolRegistry.DRAFT_MESSAGE, """{"contact":"Rahul","message":"hi"}""")
 
         assertTrue(router.decide(RouterResponse(listOf(toggle), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
         assertTrue(router.decide(RouterResponse(listOf(scroll), 0.50), "com.android.settings") is RouteDecision.AutoExecute)
         assertTrue(router.decide(RouterResponse(listOf(launch), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
         assertTrue(router.decide(RouterResponse(listOf(inspect), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
         assertTrue(router.decide(RouterResponse(listOf(capture), 0.50), "com.android.camera") is RouteDecision.AutoExecute)
+        assertTrue(router.decide(RouterResponse(listOf(globalHome), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
+        assertTrue(router.decide(RouterResponse(listOf(safeTab), 0.50), "com.google.android.youtube") is RouteDecision.AutoExecute)
+        assertTrue(router.decide(RouterResponse(listOf(draft), 0.50), "com.whatsapp") is RouteDecision.AutoExecute)
 
-        // Low-risk scroll & capture are still blocked in sensitive packages.
+        // Risky button labels ALWAYS require confirmation even at 1.00 confidence.
+        assertTrue(router.decide(RouterResponse(listOf(riskyTap), 1.00), "com.whatsapp") is RouteDecision.RequestConfirmation)
+
+        // Low-risk scroll, capture, click_label & draft_message are still blocked in sensitive packages.
         assertTrue(router.decide(RouterResponse(listOf(scroll), 0.50), "com.phonepe.app") is RouteDecision.BlockedByGuard)
         assertTrue(router.decide(RouterResponse(listOf(capture), 0.50), "com.phonepe.app") is RouteDecision.BlockedByGuard)
+        assertTrue(router.decide(RouterResponse(listOf(safeTab), 0.50), "com.phonepe.app") is RouteDecision.BlockedByGuard)
+        assertTrue(router.decide(RouterResponse(listOf(draft), 0.50), "com.phonepe.app") is RouteDecision.BlockedByGuard)
 
         // Below confirmThreshold (<0.35), even low-risk calls still fall back.
         assertTrue(router.decide(RouterResponse(listOf(toggle), 0.20), "com.android.launcher") is RouteDecision.FallbackToLlm)

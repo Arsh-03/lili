@@ -54,6 +54,14 @@ class ConfidenceRouter(
         }
 
         return when {
+            call.name == ToolRegistry.CLICK_LABEL && isRiskyLabelArgs(call.argsJson) -> {
+                pendingConfirmation = call
+                RouteDecision.RequestConfirmation(
+                    call = call,
+                    confidence = response.confidence,
+                    prompt = "This taps a sensitive action button. Say yes or no to confirm."
+                )
+            }
             response.confidence > autoExecuteThreshold -> {
                 pendingConfirmation = null
                 RouteDecision.AutoExecute(call, response.confidence)
@@ -103,23 +111,42 @@ class ConfidenceRouter(
         pendingConfirmation = null
     }
 
+    private fun isRiskyLabelArgs(argsJson: String): Boolean {
+        val obj = MiniJson.parseObject(argsJson) ?: return true
+        val label = (obj["label"] as? String).orEmpty()
+        return isRiskyLabel(label)
+    }
+
     companion object {
+        private val RISKY_LABEL_REGEX = Regex(
+            "\\b(send|pay|buy|purchase|order|delete|remove|uninstall|transfer|confirm|submit|format|reset|erase|call)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
+        fun isRiskyLabel(label: String): Boolean = RISKY_LABEL_REGEX.containsMatchIn(label)
+
         private val UI_INTERACTION_TOOLS = setOf(
             ToolRegistry.CLICK_NODE,
             ToolRegistry.CLICK_XY,
+            ToolRegistry.CLICK_LABEL,
             ToolRegistry.INPUT_TEXT,
             ToolRegistry.SCROLL_SCREEN,
-            ToolRegistry.CAPTURE_PHOTO
+            ToolRegistry.CAPTURE_PHOTO,
+            ToolRegistry.DRAFT_MESSAGE
         )
 
         // Reversible actions that should run immediately without an annoying yes/no prompt.
-        // Sensitive UI tap/type tools (click_node, click_xy, input_text) still require > 0.75.
+        // Sensitive UI tap/type tools (click_node, click_xy, input_text, risky click_label)
+        // still require > 0.75 or explicit confirmation.
         private val LOW_RISK_AUTO_TOOLS = setOf(
             ToolRegistry.TOGGLE_SYSTEM,
             ToolRegistry.SCROLL_SCREEN,
             ToolRegistry.LAUNCH_APP,
             ToolRegistry.INSPECT_CAMERA,
-            ToolRegistry.CAPTURE_PHOTO
+            ToolRegistry.CAPTURE_PHOTO,
+            ToolRegistry.GLOBAL_ACTION,
+            ToolRegistry.CLICK_LABEL,
+            ToolRegistry.DRAFT_MESSAGE
         )
     }
 }

@@ -24,6 +24,10 @@ class AgentLoopControllerTest {
         override fun scrollScreen(direction: String) = record(ToolRegistry.SCROLL_SCREEN, direction)
         override fun inspectCamera(query: String) = record(ToolRegistry.INSPECT_CAMERA, query)
         override fun capturePhoto() = record(ToolRegistry.CAPTURE_PHOTO, "shutter")
+        override fun globalAction(action: String) = record(ToolRegistry.GLOBAL_ACTION, action)
+        override fun clickLabel(label: String) = record(ToolRegistry.CLICK_LABEL, label)
+        override fun draftMessage(contact: String, message: String) =
+            record(ToolRegistry.DRAFT_MESSAGE, "$contact:$message")
         override fun toggleSystem(setting: String, state: String) = record(ToolRegistry.TOGGLE_SYSTEM, "$setting=$state")
 
         private fun record(tool: String, arg: String): ToolExecutionResult {
@@ -118,6 +122,32 @@ class AgentLoopControllerTest {
         val blocked = controller.processCommand("take a photo")
         assertTrue(blocked.lastDecision.startsWith("BLOCKED"))
         assertEquals(listOf("launch_app(whatsapp)", "capture_photo(shutter)"), handler.executed)
+    }
+
+    @Test
+    fun multiStepExecutesSequentiallyWithDelaysAndHaltsOnRiskyTap() {
+        val handler = FakeHandler()
+        val waited = mutableListOf<String>()
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { _, _, _ -> error("Model must not be called for reflex multi-step") },
+            getScreenSnapshot = { "com.google.android.youtube" to "[]" },
+            waitBetweenSteps = { waited.add(it) }
+        )
+
+        val closeAndOpen = controller.processCommand("close YouTube and open WhatsApp and message Rahul hi and bye")
+        assertEquals("MULTI_STEP (3/3)", closeAndOpen.lastDecision)
+        assertEquals(
+            listOf("global_action(home)", "launch_app(whatsapp)", "draft_message(rahul:hi and bye)"),
+            handler.executed
+        )
+        assertEquals(listOf("global_action", "launch_app"), waited)
+
+        val risky = controller.processCommand("tap send")
+        assertTrue(risky.lastDecision.startsWith("CONFIRM"))
+        assertNotNull(risky.pendingPrompt)
     }
 
     @Test

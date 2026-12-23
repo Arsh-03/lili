@@ -64,10 +64,11 @@ object FastCommandMatcher {
             "turn off dnd", "dnd off", "switch off dnd" ->
                 return ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"dnd","state":"off"}""")
 
-            "scroll down", "swipe down" ->
+            "scroll down", "swipe down", "next", "next reel", "next short", "next video" ->
                 return ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"down"}""")
 
-            "scroll up", "swipe up" ->
+            "scroll up", "swipe up", "prev", "previous", "previous reel", "previous short",
+            "previous video", "last reel", "last short" ->
                 return ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"up"}""")
 
             "scroll left", "swipe left" ->
@@ -75,6 +76,30 @@ object FastCommandMatcher {
 
             "scroll right", "swipe right" ->
                 return ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"right"}""")
+
+            "go home", "home", "home screen", "close app", "close this app" ->
+                return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"home"}""")
+
+            "go back", "back", "previous screen" ->
+                return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"back"}""")
+
+            "recents", "open recents", "recent apps", "switch app", "previous app", "last app" ->
+                return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"recents"}""")
+
+            "app drawer", "open app drawer", "show apps" ->
+                return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"app_drawer"}""")
+
+            "notifications", "open notifications", "show notifications" ->
+                return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"notifications"}""")
+
+            "quick settings", "open quick settings" ->
+                return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"quick_settings"}""")
+
+            "open shorts", "go to shorts", "take me to shorts", "shorts" ->
+                return ToolCall(ToolRegistry.CLICK_LABEL, """{"label":"Shorts"}""")
+
+            "open reels", "go to reels", "take me to reels", "reels" ->
+                return ToolCall(ToolRegistry.CLICK_LABEL, """{"label":"Reels"}""")
 
             "open settings", "launch settings", "settings" ->
                 return ToolCall(ToolRegistry.LAUNCH_APP, """{"package_name":"settings"}""")
@@ -90,11 +115,41 @@ object FastCommandMatcher {
                 return ToolCall(ToolRegistry.CAPTURE_PHOTO, "{}")
         }
 
+        // "close youtube" -> go home (Android blocks silently force-stopping other apps).
+        if (CLOSE_APP_REGEX.matches(cmd)) {
+            return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"home"}""")
+        }
+
         // Camera inspect reflex phrases emitted by DialectNormalizer
         if (cmd.startsWith("inspect camera")) {
             val query = cmd.removePrefix("inspect camera").trim()
                 .ifEmpty { "Describe objects and visible text." }
             return ToolCall(ToolRegistry.INSPECT_CAMERA, MiniJson.stringify(mapOf("query" to query)))
+        }
+
+        // Draft message reflex (NEVER auto-sends): "message Rahul hi there" / "text Mom on my way"
+        DRAFT_MESSAGE_REGEX.matchEntire(cmd)?.let { match ->
+            val contact = match.groupValues[1].trim()
+            val message = match.groupValues[2].trim().trimStart(',', ':', '-')
+                .removePrefix("saying ").trim()
+            if (contact.isNotEmpty() && message.isNotEmpty() && !ConfidenceRouter.isRiskyLabel(contact)) {
+                return ToolCall(
+                    ToolRegistry.DRAFT_MESSAGE,
+                    MiniJson.stringify(mapOf("contact" to contact, "message" to message))
+                )
+            }
+        }
+
+        // Safe in-app navigation tab clicks: "go to subscriptions", "take me to library", "tap search"
+        GO_TO_LABEL_REGEX.matchEntire(cmd)?.let { match ->
+            val label = match.groupValues[1].trim()
+            val words = label.split(" ").filter { it.isNotEmpty() }
+            if (label.isNotEmpty() && words.size <= 3 && words.none { it in LAUNCH_STOP_WORDS }) {
+                return ToolCall(
+                    ToolRegistry.CLICK_LABEL,
+                    MiniJson.stringify(mapOf("label" to label))
+                )
+            }
         }
 
         // Generic single-app launch reflex ("open whatsapp", "launch youtube", "open play store")
@@ -127,6 +182,11 @@ object FastCommandMatcher {
         Regex("^(?:(?:hey|hi|ok|okay)\\s+)?(?:lili\\s+)?(?:(?:please|can you|could you|would you)\\s+)*")
     private val TRAILING_PLEASE_REGEX = Regex("\\s+please$")
     private val ARTICLE_THE_REGEX = Regex("\\bthe\\b")
+    private val CLOSE_APP_REGEX = Regex("^close\\s+[a-z0-9 ]{2,25}$")
+    private val DRAFT_MESSAGE_REGEX = Regex(
+        "^(?:send\\s+(?:a\\s+)?message\\s+to|message|whatsapp|text|dm)\\s+([a-z0-9][a-z0-9._-]{1,24})\\s+(.+)$"
+    )
+    private val GO_TO_LABEL_REGEX = Regex("^(?:go\\s+to|take\\s+me\\s+to|switch\\s+to|tap)\\s+(.+)$")
     private val LAUNCH_APP_REGEX = Regex("^(?:open|launch|start)\\s+(.+)$")
     private val APP_NAME_REGEX = Regex("^[a-z0-9][a-z0-9 +&.]{0,30}$")
     private val LAUNCH_STOP_WORDS = setOf("and", "then", "with", "for", "in", "to", "on", "from", "of")

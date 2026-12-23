@@ -97,6 +97,21 @@ class FastCommandMatcherTest {
             assertNotNull("Expected shutter match for '$shutterPhrase'", shutter)
             assertEquals(ToolRegistry.CAPTURE_PHOTO, shutter!!.name)
         }
+
+        assertEquals("""{"action":"home"}""", FastCommandMatcher.match("go home")?.argsJson)
+        assertEquals("""{"action":"home"}""", FastCommandMatcher.match("close YouTube")?.argsJson)
+        assertEquals("""{"action":"back"}""", FastCommandMatcher.match("go back")?.argsJson)
+        assertEquals("""{"action":"recents"}""", FastCommandMatcher.match("switch app")?.argsJson)
+        assertEquals("""{"action":"app_drawer"}""", FastCommandMatcher.match("open app drawer")?.argsJson)
+        assertEquals("""{"direction":"down"}""", FastCommandMatcher.match("next reel")?.argsJson)
+        assertEquals("""{"direction":"up"}""", FastCommandMatcher.match("previous short")?.argsJson)
+        assertEquals("""{"label":"Shorts"}""", FastCommandMatcher.match("take me to shorts")?.argsJson)
+
+        val draft = FastCommandMatcher.match("message Rahul hi there")
+        assertNotNull(draft)
+        assertEquals(ToolRegistry.DRAFT_MESSAGE, draft!!.name)
+        assertTrue(draft.argsJson.contains("rahul"))
+        assertTrue(draft.argsJson.contains("hi there"))
     }
 
     @Test

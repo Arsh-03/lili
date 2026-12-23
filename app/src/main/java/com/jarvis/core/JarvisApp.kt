@@ -145,6 +145,20 @@ class JarvisApp : Application() {
             },
             onFallback = { _, normalized, _ ->
                 runFallback(normalized)
+            },
+            waitBetweenSteps = { toolName ->
+                val delayMs = when (toolName) {
+                    ToolRegistry.LAUNCH_APP -> 800L
+                    ToolRegistry.GLOBAL_ACTION -> 300L
+                    ToolRegistry.CLICK_LABEL, ToolRegistry.CLICK_NODE -> 450L
+                    ToolRegistry.SCROLL_SCREEN -> 250L
+                    else -> 200L
+                }
+                try {
+                    Thread.sleep(delayMs)
+                } catch (_: InterruptedException) {
+                    // Continue.
+                }
             }
         )
 

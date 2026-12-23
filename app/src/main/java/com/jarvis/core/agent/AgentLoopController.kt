@@ -25,7 +25,8 @@ class AgentLoopController(
     private val routeWithModel: (transcript: String, screenJson: String, toolsJson: String) -> String,
     private val getScreenSnapshot: () -> Pair<String, String>,
     private val onSpeakPrompt: ((String) -> Unit)? = null,
-    private val onFallback: ((rawCommand: String, normalizedCommand: String, reason: String) -> String)? = null
+    private val onFallback: ((rawCommand: String, normalizedCommand: String, reason: String) -> String)? = null,
+    private val waitBetweenSteps: ((toolName: String) -> Unit)? = null
 ) {
     private val lock = Any()
     private val _state = MutableStateFlow(AgentLoopState())
@@ -41,112 +42,193 @@ class AgentLoopController(
                 return resolvePendingTranscriptLocked(trimmed)
             }
 
-            val normalized = if (alreadyNormalized) {
-                trimmed
-            } else {
-                normalizer.normalize(trimmed).normalized
+            val steps = MultiStepPlanner.split(trimmed)
+            if (steps.size <= 1) {
+                val single = executeSingleStepLocked(trimmed, alreadyNormalized)
+                _state.value = single.state
+                return single.state
             }
 
-            // Fast zero-latency reflex path for obvious, reversible commands (skips Needle 3 + node dump).
-            val reflexCall = FastCommandMatcher.match(normalized)
-            if (reflexCall != null) {
-                val reflexResult = if (reflexCall.name == ToolRegistry.SCROLL_SCREEN ||
-                    reflexCall.name == ToolRegistry.CAPTURE_PHOTO
-                ) {
-                    val (activePkg, _) = getScreenSnapshot()
-                    when (val decision = router.decide(RouterResponse(listOf(reflexCall), 1.0), activePkg)) {
-                        is RouteDecision.BlockedByGuard -> {
-                            val blockedState = recordState(
-                                raw = trimmed,
-                                normalized = normalized,
-                                decision = "BLOCKED (${decision.packageName})",
-                                routeRaw = """{"reflex":true,"tool":"${reflexCall.name}"}""",
-                                pendingPrompt = null,
-                                result = decision.reason
-                            )
-                            _state.value = blockedState
-                            return blockedState
-                        }
-                        else -> executor.execute(reflexCall)
+            val summaries = mutableListOf<String>()
+            var lastRawRoute = ""
+            var normalizedCombined = steps.joinToString(" -> ")
+            var finalState: AgentLoopState? = null
+
+            for ((index, stepRaw) in steps.withIndex()) {
+                val stepOutcome = executeSingleStepLocked(stepRaw, alreadyNormalized = false)
+                lastRawRoute = stepOutcome.state.lastRouteRaw
+                summaries.add("${index + 1}. ${stepOutcome.state.lastActionResult}")
+
+                if (stepOutcome.halted) {
+                    val decisionLabel = if (stepOutcome.state.pendingPrompt != null) {
+                        stepOutcome.state.lastDecision
+                    } else {
+                        "MULTI_STEP (${index + 1}/${steps.size} stopped: ${stepOutcome.state.lastDecision})"
                     }
-                } else {
-                    executor.execute(reflexCall)
+                    finalState = recordState(
+                        raw = trimmed,
+                        normalized = normalizedCombined,
+                        decision = decisionLabel,
+                        routeRaw = lastRawRoute,
+                        pendingPrompt = stepOutcome.state.pendingPrompt,
+                        result = summaries.joinToString(" | ")
+                    )
+                    break
                 }
-                val summary = "${if (reflexResult.ok) "OK" else "FAIL"} ${reflexResult.tool}: ${reflexResult.detail}"
-                val reflexState = recordState(
-                    raw = trimmed,
-                    normalized = normalized,
-                    decision = "REFLEX_EXECUTE (1.00)",
-                    routeRaw = """{"reflex":true,"tool":"${reflexCall.name}","args":${reflexCall.argsJson}}""",
-                    pendingPrompt = null,
-                    result = summary
-                )
-                _state.value = reflexState
-                return reflexState
+
+                if (index < steps.lastIndex && stepOutcome.executedToolName != null) {
+                    waitBetweenSteps?.invoke(stepOutcome.executedToolName)
+                }
             }
 
-            val (activePackage, screenJson) = getScreenSnapshot()
-            val rawRoute = routeWithModel(normalized, screenJson, ToolRegistry.toCompactJson())
-            val parsed = NeedleResponseParser.parse(rawRoute)
-            val decision = router.decide(parsed, activePackage)
+            val updated = finalState ?: recordState(
+                raw = trimmed,
+                normalized = normalizedCombined,
+                decision = "MULTI_STEP (${steps.size}/${steps.size})",
+                routeRaw = lastRawRoute,
+                pendingPrompt = null,
+                result = summaries.joinToString(" | ")
+            )
+            _state.value = updated
+            return updated
+        }
+    }
 
-            val updated = when (decision) {
-                is RouteDecision.AutoExecute -> {
-                    val result = executor.execute(decision.call)
-                    val summary = "${if (result.ok) "OK" else "FAIL"} ${result.tool}: ${result.detail}"
-                    recordState(
+    private data class StepOutcome(
+        val state: AgentLoopState,
+        val halted: Boolean,
+        val executedToolName: String? = null
+    )
+
+    private fun executeSingleStepLocked(trimmed: String, alreadyNormalized: Boolean): StepOutcome {
+        val normalized = if (alreadyNormalized) {
+            trimmed
+        } else {
+            normalizer.normalize(trimmed).normalized
+        }
+
+        // Fast zero-latency reflex path for obvious, reversible commands (skips Needle 3 + node dump).
+        val reflexCall = FastCommandMatcher.match(normalized)
+        if (reflexCall != null) {
+            if (reflexCall.name in GUARDED_REFLEX_TOOLS) {
+                val (activePkg, _) = getScreenSnapshot()
+                when (val decision = router.decide(RouterResponse(listOf(reflexCall), 1.0), activePkg)) {
+                    is RouteDecision.BlockedByGuard -> {
+                        val blocked = recordState(
+                            raw = trimmed,
+                            normalized = normalized,
+                            decision = "BLOCKED (${decision.packageName})",
+                            routeRaw = """{"reflex":true,"tool":"${reflexCall.name}"}""",
+                            pendingPrompt = null,
+                            result = decision.reason
+                        )
+                        return StepOutcome(blocked, halted = true)
+                    }
+                    is RouteDecision.RequestConfirmation -> {
+                        onSpeakPrompt?.invoke(decision.prompt)
+                        val confirmState = recordState(
+                            raw = trimmed,
+                            normalized = normalized,
+                            decision = "CONFIRM (1.00)",
+                            routeRaw = """{"reflex":true,"tool":"${reflexCall.name}","args":${reflexCall.argsJson}}""",
+                            pendingPrompt = decision.prompt,
+                            result = "Awaiting yes/no for ${decision.call.name}"
+                        )
+                        return StepOutcome(confirmState, halted = true)
+                    }
+                    else -> {
+                        // Safe to proceed below.
+                    }
+                }
+            }
+            val reflexResult = executor.execute(reflexCall)
+            val summary = "${if (reflexResult.ok) "OK" else "FAIL"} ${reflexResult.tool}: ${reflexResult.detail}"
+            val reflexState = recordState(
+                raw = trimmed,
+                normalized = normalized,
+                decision = "REFLEX_EXECUTE (1.00)",
+                routeRaw = """{"reflex":true,"tool":"${reflexCall.name}","args":${reflexCall.argsJson}}""",
+                pendingPrompt = null,
+                result = summary
+            )
+            return StepOutcome(
+                state = reflexState,
+                halted = !reflexResult.ok,
+                executedToolName = if (reflexResult.ok) reflexCall.name else null
+            )
+        }
+
+        val (activePackage, screenJson) = getScreenSnapshot()
+        val rawRoute = routeWithModel(normalized, screenJson, ToolRegistry.toCompactJson())
+        val parsed = NeedleResponseParser.parse(rawRoute)
+        val decision = router.decide(parsed, activePackage)
+
+        return when (decision) {
+            is RouteDecision.AutoExecute -> {
+                val result = executor.execute(decision.call)
+                val summary = "${if (result.ok) "OK" else "FAIL"} ${result.tool}: ${result.detail}"
+                StepOutcome(
+                    state = recordState(
                         raw = trimmed,
                         normalized = normalized,
                         decision = "AUTO_EXECUTE (${formatConf(decision.confidence)})",
                         routeRaw = rawRoute,
                         pendingPrompt = null,
                         result = summary
-                    )
-                }
+                    ),
+                    halted = !result.ok,
+                    executedToolName = if (result.ok) decision.call.name else null
+                )
+            }
 
-                is RouteDecision.RequestConfirmation -> {
-                    onSpeakPrompt?.invoke(decision.prompt)
-                    recordState(
+            is RouteDecision.RequestConfirmation -> {
+                onSpeakPrompt?.invoke(decision.prompt)
+                StepOutcome(
+                    state = recordState(
                         raw = trimmed,
                         normalized = normalized,
                         decision = "CONFIRM (${formatConf(decision.confidence)})",
                         routeRaw = rawRoute,
                         pendingPrompt = decision.prompt,
                         result = "Awaiting yes/no for ${decision.call.name}"
-                    )
-                }
+                    ),
+                    halted = true
+                )
+            }
 
-                is RouteDecision.FallbackToLlm -> {
-                    val fallbackResult = onFallback?.invoke(trimmed, normalized, decision.reason)
-                    val summary = if (fallbackResult == null) {
-                        "Queued for Fallback LLM (not wired yet)."
-                    } else {
-                        formatFallbackOutput(fallbackResult)
-                    }
-                    recordState(
+            is RouteDecision.FallbackToLlm -> {
+                val fallbackResult = onFallback?.invoke(trimmed, normalized, decision.reason)
+                val summary = if (fallbackResult == null) {
+                    "Queued for Fallback LLM (not wired yet)."
+                } else {
+                    formatFallbackOutput(fallbackResult)
+                }
+                StepOutcome(
+                    state = recordState(
                         raw = trimmed,
                         normalized = normalized,
                         decision = "FALLBACK (${decision.reason}, ${formatConf(decision.confidence)})",
                         routeRaw = rawRoute,
                         pendingPrompt = null,
                         result = summary
-                    )
-                }
+                    ),
+                    halted = true
+                )
+            }
 
-                is RouteDecision.BlockedByGuard -> {
-                    recordState(
+            is RouteDecision.BlockedByGuard -> {
+                StepOutcome(
+                    state = recordState(
                         raw = trimmed,
                         normalized = normalized,
                         decision = "BLOCKED (${decision.packageName})",
                         routeRaw = rawRoute,
                         pendingPrompt = null,
                         result = decision.reason
-                    )
-                }
+                    ),
+                    halted = true
+                )
             }
-
-            _state.value = updated
-            return updated
         }
     }
 
@@ -248,5 +330,11 @@ class AgentLoopController(
 
     companion object {
         private const val MAX_HISTORY = 10
+        private val GUARDED_REFLEX_TOOLS = setOf(
+            ToolRegistry.SCROLL_SCREEN,
+            ToolRegistry.CAPTURE_PHOTO,
+            ToolRegistry.CLICK_LABEL,
+            ToolRegistry.DRAFT_MESSAGE
+        )
     }
 }

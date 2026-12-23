@@ -19,6 +19,12 @@ interface ToolActionHandler {
     fun inspectCamera(query: String): ToolExecutionResult
     fun capturePhoto(): ToolExecutionResult =
         ToolExecutionResult(false, ToolRegistry.CAPTURE_PHOTO, "Camera shutter is not supported.")
+    fun globalAction(action: String): ToolExecutionResult =
+        ToolExecutionResult(false, ToolRegistry.GLOBAL_ACTION, "Global action '$action' is not supported.")
+    fun clickLabel(label: String): ToolExecutionResult =
+        ToolExecutionResult(false, ToolRegistry.CLICK_LABEL, "Label click '$label' is not supported.")
+    fun draftMessage(contact: String, message: String): ToolExecutionResult =
+        ToolExecutionResult(false, ToolRegistry.DRAFT_MESSAGE, "Draft message is not supported.")
     fun toggleSystem(setting: String, state: String): ToolExecutionResult
 }
 
@@ -88,6 +94,34 @@ class ToolExecutor(
 
             ToolRegistry.CAPTURE_PHOTO -> handler.capturePhoto()
 
+            ToolRegistry.GLOBAL_ACTION -> {
+                val action = args.readString("action")?.trim()?.lowercase()
+                if (action !in VALID_GLOBAL_ACTIONS) {
+                    ToolExecutionResult(false, call.name, "Invalid global action '$action'.")
+                } else {
+                    handler.globalAction(action!!)
+                }
+            }
+
+            ToolRegistry.CLICK_LABEL -> {
+                val label = args.readString("label")?.trim()
+                if (label.isNullOrBlank()) {
+                    ToolExecutionResult(false, call.name, "Missing 'label'.")
+                } else {
+                    handler.clickLabel(label)
+                }
+            }
+
+            ToolRegistry.DRAFT_MESSAGE -> {
+                val contact = args.readString("contact")?.trim()
+                val message = args.readString("message")?.trim()
+                if (contact.isNullOrBlank() || message.isNullOrBlank()) {
+                    ToolExecutionResult(false, call.name, "Missing 'contact' or 'message'.")
+                } else {
+                    handler.draftMessage(contact, message)
+                }
+            }
+
             ToolRegistry.TOGGLE_SYSTEM -> {
                 val setting = args.readString("setting")?.trim()?.lowercase()
                 val state = args.readString("state")?.trim()?.lowercase()
@@ -124,5 +158,8 @@ class ToolExecutor(
         private val VALID_DIRECTIONS = setOf("up", "down", "left", "right")
         private val VALID_SETTINGS = setOf("wifi", "bluetooth", "flashlight", "dnd")
         private val VALID_STATES = setOf("on", "off")
+        private val VALID_GLOBAL_ACTIONS = setOf(
+            "home", "back", "recents", "app_drawer", "notifications", "quick_settings"
+        )
     }
 }
