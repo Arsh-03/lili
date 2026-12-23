@@ -42,7 +42,8 @@ class LiteRtLmEngine(
     private val litertDir: File,
     private val cacheDir: File,
     private val hasMemoryHeadroom: () -> Boolean,
-    private val maxNumTokens: Int = 2048
+    private val maxNumTokens: Int = 2048,
+    private val personaPromptProvider: () -> String = { LiteRtPromptHelper.CHAT_SYSTEM_PROMPT }
 ) : FallbackRuntime {
     private val singleThread = Executors.newSingleThreadExecutor { r ->
         Thread(r, "lili-litert-lm").apply { isDaemon = true }
@@ -51,6 +52,7 @@ class LiteRtLmEngine(
 
     private var engine: Engine? = null
     private var chatConversation: Conversation? = null
+    private var activeChatSystemPrompt: String = ""
     private var loadedPath: String = ""
 
     private val _state = MutableStateFlow(readDiskState())
@@ -76,7 +78,8 @@ class LiteRtLmEngine(
 
     /**
      * Multi-turn offline chat / deep analysis mode.
-     * Preserves conversation context inside one LiteRT-LM Conversation until unloaded or cleared.
+     * Preserves conversation context inside one LiteRT-LM Conversation until unloaded, cleared,
+     * or when the active persona system prompt changes.
      */
     suspend fun chat(userMessage: String): String = withContext(dispatcher) {
         val prompt = userMessage.trim()
@@ -86,12 +89,19 @@ class LiteRtLmEngine(
         try {
             val loadedEngine = ensureLoadedOnOwnerThread()
                 ?: return@withContext (_state.value.lastError ?: "Deep Brain model not ready.")
+            val desiredSystem = personaPromptProvider().trim().ifEmpty { LiteRtPromptHelper.CHAT_SYSTEM_PROMPT }
+            if (chatConversation != null && activeChatSystemPrompt != desiredSystem) {
+                closeChatConversationOnly()
+            }
             val conv = chatConversation ?: loadedEngine.createConversation(
                 ConversationConfig(
-                    systemInstruction = Contents.of(LiteRtPromptHelper.CHAT_SYSTEM_PROMPT),
+                    systemInstruction = Contents.of(desiredSystem),
                     thinkingConfig = ThinkingConfig(enableThinking = false)
                 )
-            ).also { chatConversation = it }
+            ).also {
+                chatConversation = it
+                activeChatSystemPrompt = desiredSystem
+            }
 
             val replyMsg = conv.sendMessage(prompt)
             val replyText = extractText(replyMsg).ifEmpty { "(empty reply)" }
@@ -120,9 +130,10 @@ class LiteRtLmEngine(
                     rawTranscript.trim(),
                     _state.value.lastError ?: "No .litertlm model imported yet."
                 )
+            val systemPrompt = LiteRtPromptHelper.buildCleanSystemPrompt(personaPromptProvider())
             val cleanConv = loadedEngine.createConversation(
                 ConversationConfig(
-                    systemInstruction = Contents.of(LiteRtPromptHelper.CLEAN_SYSTEM_PROMPT),
+                    systemInstruction = Contents.of(systemPrompt),
                     thinkingConfig = ThinkingConfig(enableThinking = false)
                 )
             )
@@ -152,12 +163,10 @@ class LiteRtLmEngine(
     suspend fun draftReplyIfLoaded(sender: String, incomingText: String): String? = withContext(dispatcher) {
         val loadedEngine = engine ?: return@withContext null
         try {
+            val systemPrompt = LiteRtPromptHelper.buildDraftSystemPrompt(personaPromptProvider())
             val conv = loadedEngine.createConversation(
                 ConversationConfig(
-                    systemInstruction = Contents.of(
-                        "Write one short, natural, polite reply (max 18 words) on the user's behalf. " +
-                            "Output ONLY the reply text, no quotes."
-                    ),
+                    systemInstruction = Contents.of(systemPrompt),
                     thinkingConfig = ThinkingConfig(enableThinking = false),
                     maxOutputToken = 64
                 )
@@ -214,9 +223,10 @@ class LiteRtLmEngine(
                     )
                 )
             try {
+                val desiredSystem = personaPromptProvider().trim().ifEmpty { LiteRtPromptHelper.CHAT_SYSTEM_PROMPT }
                 val conv = loadedEngine.createConversation(
                     ConversationConfig(
-                        systemInstruction = Contents.of(LiteRtPromptHelper.CHAT_SYSTEM_PROMPT),
+                        systemInstruction = Contents.of(desiredSystem),
                         thinkingConfig = ThinkingConfig(enableThinking = false),
                         maxOutputToken = maxTokens.coerceIn(64, 512)
                     )
@@ -320,6 +330,7 @@ class LiteRtLmEngine(
     private fun closeChatConversationOnly() {
         val conv = chatConversation
         chatConversation = null
+        activeChatSystemPrompt = ""
         if (conv != null) {
             try {
                 conv.close()

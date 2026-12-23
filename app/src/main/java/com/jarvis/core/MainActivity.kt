@@ -374,6 +374,158 @@ private fun DiagnosticsScreen(
             style = MaterialTheme.typography.labelMedium
         )
 
+        // Compact App Health & OEM Survival card (zero extra permissions).
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                val healthCtx = androidx.compose.ui.platform.LocalContext.current
+                var healthTick by remember { mutableStateOf(0) }
+                val items = remember(healthTick, a11yState.connected, voiceState.isRunning) {
+                    com.jarvis.core.ui.AppHealthHelper.evaluate(healthCtx)
+                }
+                val okCount = items.count { it.ok }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text("App Health ($okCount/${items.size})", fontWeight = FontWeight.SemiBold)
+                    OutlinedButton(onClick = { healthTick++ }) { Text("Refresh") }
+                }
+                items.forEach { item ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                "${if (item.ok) "✓" else "⚠"} ${item.title}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.Medium
+                            )
+                            Text(item.statusText, style = MaterialTheme.typography.labelSmall)
+                        }
+                        if (!item.ok) {
+                            OutlinedButton(onClick = {
+                                com.jarvis.core.ui.AppHealthHelper.openSettingsFor(healthCtx, item.target)
+                            }) { Text("Fix") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Feature 25: 1-Tap Keyboard-Mic Dictate & Clean card.
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val dictateCtx = androidx.compose.ui.platform.LocalContext.current
+                Text("Dictate & Clean (Keyboard Mic)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Use Gboard offline Indian English / Hindi mic (or any keyboard) → Gemma 4 E2B cleanup → 1-tap Run, Save Note, or Add Reminder.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Button(
+                    onClick = {
+                        dictateCtx.startActivity(
+                            Intent(dictateCtx, DictateActivity::class.java).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                            }
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Open Dictate & Clean")
+                }
+            }
+        }
+
+        // Feature 25: Persona & Kokoro TTS Voice / Speed picker.
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val app = JarvisApp.instance
+                val prefStore = app.assistantSettings
+                val prefs by prefStore.settings.collectAsState()
+                var customPromptDraft by remember(prefs.customPersonaPrompt) {
+                    mutableStateOf(prefs.customPersonaPrompt)
+                }
+
+                Text("Persona & Voice (Kokoro TTS)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Active: ${prefs.personaPreset.label} | Voice sid=${prefs.kokoroSpeakerId} | Speed=${String.format(Locale.US, "%.1fx", prefs.kokoroSpeed)}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Text("Persona Preset:", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    for (preset in com.jarvis.core.storage.PersonaPreset.entries) {
+                        OutlinedButton(
+                            onClick = { prefStore.setPersonaPreset(preset) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(if (prefs.personaPreset == preset) "${preset.label} ✓" else preset.label)
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = customPromptDraft,
+                    onValueChange = { customPromptDraft = it },
+                    label = { Text("Custom persona override (blank = use preset)") },
+                    maxLines = 3,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = { prefStore.setCustomPersonaPrompt(customPromptDraft) }) {
+                        Text("Save Persona")
+                    }
+                    if (prefs.customPersonaPrompt.isNotEmpty()) {
+                        OutlinedButton(onClick = {
+                            customPromptDraft = ""
+                            prefStore.setCustomPersonaPrompt("")
+                        }) { Text("Reset") }
+                    }
+                }
+
+                Text("Kokoro Voice ID (sid 0–53):", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { prefStore.setKokoroSpeakerId(prefs.kokoroSpeakerId - 1) }) { Text("-") }
+                    for (sid in com.jarvis.core.storage.AssistantSettings.SPEAKER_PRESETS) {
+                        OutlinedButton(onClick = { prefStore.setKokoroSpeakerId(sid) }) {
+                            Text(if (prefs.kokoroSpeakerId == sid) "$sid✓" else "$sid")
+                        }
+                    }
+                    OutlinedButton(onClick = { prefStore.setKokoroSpeakerId(prefs.kokoroSpeakerId + 1) }) { Text("+") }
+                }
+
+                Text("Speech Speed (0.8x–1.3x):", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (spd in com.jarvis.core.storage.AssistantSettings.SPEED_PRESETS) {
+                        OutlinedButton(
+                            onClick = { prefStore.setKokoroSpeed(spd) },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            val lbl = String.format(Locale.US, "%.1f", spd)
+                            Text(if (kotlin.math.abs(prefs.kokoroSpeed - spd) < 0.04f) "${lbl}✓" else lbl)
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(
+                        onClick = {
+                            app.agentScope.launch {
+                                app.ttsEngine.speak("Hey, this is Lili speaking with your selected voice and speed.")
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Test Voice") }
+                    OutlinedButton(
+                        onClick = { app.ttsEngine.stop() },
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Stop Speech") }
+                }
+                Text(
+                    "Mic auto-mutes while Kokoro speaks. Tap the floating bubble mid-speech to barge in & stop.",
+                    style = MaterialTheme.typography.labelSmall
+                )
+            }
+        }
+
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text("Native Engine & Models (REAL STATE)", fontWeight = FontWeight.SemiBold)

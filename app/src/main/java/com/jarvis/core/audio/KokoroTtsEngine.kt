@@ -8,6 +8,8 @@ import android.media.AudioTrack
 import com.jarvis.core.storage.KokoroResolvedFiles
 import com.jarvis.core.storage.ModelPaths
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 enum class TtsAvailability {
     READY,
@@ -23,9 +25,13 @@ enum class TtsAvailability {
  */
 class KokoroTtsEngine(
     private val context: Context,
-    private val modelDir: File = ModelPaths.kokoroDir(context.filesDir)
+    private val modelDir: File = ModelPaths.kokoroDir(context.filesDir),
+    private val defaultSpeakerIdProvider: () -> Int = { 0 },
+    private val defaultSpeedProvider: () -> Float = { 1.0f },
+    var onSpeakingChanged: ((Boolean) -> Unit)? = null
 ) {
     private val lock = Any()
+    private val trackLock = Any()
 
     @Volatile
     private var availability: TtsAvailability = checkAvailability()
@@ -33,6 +39,19 @@ class KokoroTtsEngine(
     @Volatile
     var lastError: String? = null
         private set
+
+    @Volatile
+    var isSpeaking: Boolean = false
+        private set
+
+    @Volatile
+    private var stopRequested: Boolean = false
+
+    @Volatile
+    private var activeTrack: AudioTrack? = null
+
+    @Volatile
+    private var playbackLatch: CountDownLatch? = null
 
     private var offlineTtsInstance: Any? = null
 
@@ -63,9 +82,17 @@ class KokoroTtsEngine(
      * Synthesizes & plays speech locally at the model's reported sample rate (24 kHz for Kokoro).
      * Returns false (never silently fakes success) when unavailable or initialization fails.
      */
-    fun speak(text: String, speakerId: Int = 0, speed: Float = 1.0f): Boolean {
+    fun speak(
+        text: String,
+        speakerId: Int = defaultSpeakerIdProvider(),
+        speed: Float = defaultSpeedProvider()
+    ): Boolean {
         if (text.isBlank()) return false
+        val safeSid = speakerId.coerceIn(0, 53)
+        val safeSpeed = speed.coerceIn(0.8f, 1.3f)
+        stopRequested = false
         synchronized(lock) {
+            if (stopRequested) return false
             availability = checkAvailability()
             if (availability != TtsAvailability.READY) {
                 lastError = if (availability == TtsAvailability.MISSING_KOKORO_MODEL_FILES) {
@@ -92,7 +119,8 @@ class KokoroTtsEngine(
                     Int::class.javaPrimitiveType,
                     Float::class.javaPrimitiveType
                 )
-                val generated = generate.invoke(tts, text, speakerId, speed) ?: return false
+                val generated = generate.invoke(tts, text, safeSid, safeSpeed) ?: return false
+                if (stopRequested) return false
                 val samples = generated.javaClass.getMethod("getSamples").invoke(generated) as? FloatArray
                     ?: run {
                         lastError = "Kokoro returned null audio samples."
@@ -192,18 +220,70 @@ class KokoroTtsEngine(
             .setTransferMode(AudioTrack.MODE_STATIC)
             .build()
 
+        val latch = CountDownLatch(1)
+        synchronized(trackLock) {
+            if (stopRequested) {
+                track.release()
+                return
+            }
+            activeTrack = track
+            playbackLatch = latch
+        }
+        isSpeaking = true
+        onSpeakingChanged?.invoke(true)
         try {
             track.write(pcm16, 0, pcm16.size, AudioTrack.WRITE_BLOCKING)
-            track.play()
-            val durationMs = ((pcm16.size.toDouble() / safeRate.toDouble()) * 1000.0).toLong()
-            Thread.sleep(durationMs.coerceAtLeast(50L))
-            track.stop()
+            if (!stopRequested) {
+                track.play()
+                val durationMs = ((pcm16.size.toDouble() / safeRate.toDouble()) * 1000.0).toLong()
+                latch.await(durationMs.coerceAtLeast(50L), TimeUnit.MILLISECONDS)
+            }
+            try {
+                track.stop()
+            } catch (_: Throwable) {
+                // Already stopped.
+            }
         } finally {
-            track.release()
+            synchronized(trackLock) {
+                if (activeTrack === track) activeTrack = null
+                if (playbackLatch === latch) playbackLatch = null
+            }
+            try {
+                track.release()
+            } catch (_: Throwable) {
+                // Safe cleanup.
+            }
+            isSpeaking = false
+            onSpeakingChanged?.invoke(false)
+        }
+    }
+
+    /**
+     * Immediately interrupts active Kokoro speech playback (used for bubble-tap barge-in).
+     * Never blocks on [lock] so interruption completes in milliseconds.
+     */
+    fun stop() {
+        stopRequested = true
+        val track: AudioTrack?
+        val latch: CountDownLatch?
+        synchronized(trackLock) {
+            track = activeTrack
+            latch = playbackLatch
+        }
+        latch?.countDown()
+        if (track != null) {
+            try {
+                track.pause()
+                track.flush()
+                track.stop()
+            } catch (_: Throwable) {
+                // Track may already be stopped/released.
+            }
         }
     }
 
     fun release() {
+        stop()
         synchronized(lock) {
             try {
                 val instance = offlineTtsInstance ?: return

@@ -74,6 +74,16 @@ class JarvisApp : Application() {
     lateinit var inboxStore: com.jarvis.core.notifications.NotificationInboxStore
         private set
 
+    lateinit var assistantSettings: com.jarvis.core.storage.AssistantSettingsStore
+        private set
+
+    /** Hooks overridden by Feature 26 Vault stores; fallback persists safely in encrypted localStore. */
+    @Volatile
+    var onSaveDictatedNote: ((String) -> String)? = null
+
+    @Volatile
+    var onAddDictatedReminder: ((String) -> String)? = null
+
     lateinit var fallbackManager: FallbackLlmManager
         private set
 
@@ -94,8 +104,15 @@ class JarvisApp : Application() {
         memoryMonitor.refresh()
 
         val kvBackend = SharedPrefsKeyValueBackend(localStore)
+        assistantSettings = com.jarvis.core.storage.AssistantSettingsStore(kvBackend)
         inboxStore = com.jarvis.core.notifications.NotificationInboxStore(kvBackend)
-        ttsEngine = KokoroTtsEngine(this, ModelPaths.kokoroDir(filesDir))
+        ttsEngine = KokoroTtsEngine(
+            context = this,
+            modelDir = ModelPaths.kokoroDir(filesDir),
+            defaultSpeakerIdProvider = { assistantSettings.current().kokoroSpeakerId },
+            defaultSpeedProvider = { assistantSettings.current().kokoroSpeed },
+            onSpeakingChanged = { speaking -> VoiceForegroundService.setTtsSpeaking(speaking) }
+        )
         whisperEngine = WhisperSttEngine(
             context = this,
             modelDir = ModelPaths.whisperDir(filesDir),
@@ -123,7 +140,8 @@ class JarvisApp : Application() {
         liteRtEngine = com.jarvis.core.agent.LiteRtLmEngine(
             litertDir = ModelPaths.litertDir(filesDir),
             cacheDir = java.io.File(cacheDir, "litertlm"),
-            hasMemoryHeadroom = { memoryMonitor.refresh().canLoadFallbackModel() }
+            hasMemoryHeadroom = { memoryMonitor.refresh().canLoadFallbackModel() },
+            personaPromptProvider = { assistantSettings.effectivePersonaPrompt() }
         )
         val nativeFallbackRuntime = com.jarvis.core.agent.NativeFallbackRuntime()
         val compositeFallbackRuntime = object : com.jarvis.core.agent.FallbackRuntime {
@@ -214,6 +232,7 @@ class JarvisApp : Application() {
             onConfirmationChanged = { prompt ->
                 if (prompt != null) {
                     com.jarvis.core.service.ConfirmNotificationHelper.show(this, prompt)
+                    com.jarvis.core.service.FloatingBubbleService.showFeedbackPill("Confirm: ${prompt.take(44)}")
                 } else {
                     com.jarvis.core.service.ConfirmNotificationHelper.dismiss(this)
                 }
@@ -241,9 +260,35 @@ class JarvisApp : Application() {
         }
         VoiceForegroundService.onTranscript = { normalized ->
             agentScope.launch {
-                agentController.processCommand(normalized, alreadyNormalized = true)
+                val st = agentController.processCommand(normalized, alreadyNormalized = true)
+                val summary = st.lastActionResult.trim()
+                if (summary.isNotEmpty() && st.pendingPrompt == null) {
+                    com.jarvis.core.service.FloatingBubbleService.showFeedbackPill(summary.take(64))
+                }
             }
         }
+    }
+
+    fun saveDictatedNote(text: String): String {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return "Nothing to save."
+        val hook = onSaveDictatedNote
+        if (hook != null) return hook(cleaned)
+        val existing = localStore.getStringSet("quick_notes", emptySet())?.toMutableSet() ?: mutableSetOf()
+        existing.add(cleaned)
+        localStore.edit().putStringSet("quick_notes", existing).apply()
+        return "Saved note offline (${existing.size} total)."
+    }
+
+    fun addDictatedReminder(text: String): String {
+        val cleaned = text.trim()
+        if (cleaned.isEmpty()) return "Nothing to save."
+        val hook = onAddDictatedReminder
+        if (hook != null) return hook(cleaned)
+        val existing = localStore.getStringSet("quick_reminders", emptySet())?.toMutableSet() ?: mutableSetOf()
+        existing.add(cleaned)
+        localStore.edit().putStringSet("quick_reminders", existing).apply()
+        return "Saved reminder offline (${existing.size} total)."
     }
 
     fun setWhisperMode(mode: WhisperMode) {

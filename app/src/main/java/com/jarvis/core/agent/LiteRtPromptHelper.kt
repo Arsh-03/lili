@@ -16,6 +16,19 @@ object LiteRtPromptHelper {
             "INTENT: <one clean English command or question>\n" +
             "ANSWER: <short helpful explanation or reply, 1-2 sentences>"
 
+    fun buildCleanSystemPrompt(personaPrompt: String = ""): String {
+        val tone = personaPrompt.trim().take(240)
+        val tonePart = if (tone.isNotEmpty()) "\nPersona/tone for ANSWER: $tone" else ""
+        return CLEAN_SYSTEM_PROMPT + tonePart
+    }
+
+    fun buildDraftSystemPrompt(personaPrompt: String = ""): String {
+        val tone = personaPrompt.trim().take(180)
+        val base = "Write one short, natural, polite reply (max 18 words) on the user's behalf. " +
+            "Output ONLY the reply text, no quotes."
+        return if (tone.isNotEmpty()) "$base Tone: $tone" else base
+    }
+
     fun buildCleanPrompt(rawTranscript: String, activeApp: String = ""): String {
         val cleaned = rawTranscript.trim()
         val appPart = if (activeApp.isNotBlank()) "Current app: $activeApp\n" else ""

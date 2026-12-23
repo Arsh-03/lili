@@ -51,6 +51,7 @@ data class VoiceServiceState(
     val speakerStatus: String = "IDLE",
     val speakerLockEnabled: Boolean = false,
     val speakerEnrollRemaining: Int = 0,
+    val ttsSpeaking: Boolean = false,
     val lastRms: Double = 0.0,
     val lastTranscript: String = "",
     val lastNormalizedTranscript: String = "",
@@ -93,6 +94,16 @@ class VoiceForegroundService : Service() {
         /** Require saying "Lili" / "Hey Lili" before executing voice commands (stops false triggers). */
         @Volatile
         var requireWakePhrase: Boolean = true
+
+        /** Ignore mic frames while Kokoro TTS is playing so Lili never hears herself. */
+        @Volatile
+        var ttsSpeaking: Boolean = false
+            private set
+
+        fun setTtsSpeaking(speaking: Boolean) {
+            ttsSpeaking = speaking
+            _state.value = _state.value.copy(ttsSpeaking = speaking)
+        }
 
         /**
          * Off (Clean, default) uses VOICE_RECOGNITION without stacking Android NS/AGC/AEC,
@@ -372,6 +383,13 @@ class VoiceForegroundService : Service() {
                         continue
                     }
 
+                    // Prevent Kokoro TTS playback from triggering Lili's own microphone.
+                    if (ttsSpeaking && !focusActive) {
+                        sileroVadEngine?.reset()
+                        vadChunker.reset()
+                        continue
+                    }
+
                     if (!wakeArmed) {
                         val hit = wakeWordDetector?.detect(frame.copyOf(readCount)) == true
                         if (hit) {
@@ -634,12 +652,21 @@ class VoiceForegroundService : Service() {
             Intent(this, VoiceForegroundService::class.java).apply { action = ACTION_STOP },
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
+        val dictateIntent = PendingIntent.getActivity(
+            this,
+            2,
+            Intent(this, com.jarvis.core.DictateActivity::class.java).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            },
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Lili (Air-Gapped)")
             .setContentText(text)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setContentIntent(openIntent)
             .setOngoing(true)
+            .addAction(android.R.drawable.ic_menu_edit, "Dictate", dictateIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop", stopIntent)
             .build()
     }

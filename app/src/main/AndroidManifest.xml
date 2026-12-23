@@ -43,6 +43,14 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".DictateActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:theme="@style/Theme.JarvisDialog"
+            android:windowSoftInputMode="stateVisible|adjustResize" />
+
         <service
             android:name=".service.VoiceForegroundService"
             android:exported="false"
