@@ -43,7 +43,8 @@ class LiteRtLmEngine(
     private val cacheDir: File,
     private val hasMemoryHeadroom: () -> Boolean,
     private val maxNumTokens: Int = 2048,
-    private val personaPromptProvider: () -> String = { LiteRtPromptHelper.CHAT_SYSTEM_PROMPT }
+    private val personaPromptProvider: () -> String = { LiteRtPromptHelper.CHAT_SYSTEM_PROMPT },
+    private val memoryContextProvider: (String) -> String = { "" }
 ) : FallbackRuntime {
     private val singleThread = Executors.newSingleThreadExecutor { r ->
         Thread(r, "lili-litert-lm").apply { isDaemon = true }
@@ -103,7 +104,13 @@ class LiteRtLmEngine(
                 activeChatSystemPrompt = desiredSystem
             }
 
-            val replyMsg = conv.sendMessage(prompt)
+            val vaultCtx = memoryContextProvider(prompt).trim()
+            val messageWithContext = if (vaultCtx.isNotEmpty()) {
+                "[$vaultCtx]\n\nUser: $prompt"
+            } else {
+                prompt
+            }
+            val replyMsg = conv.sendMessage(messageWithContext)
             val replyText = extractText(replyMsg).ifEmpty { "(empty reply)" }
             appendMessage("Lili", replyText)
             _state.value = _state.value.copy(isBusy = false, isLoaded = true, status = "LOADED")
@@ -137,8 +144,11 @@ class LiteRtLmEngine(
                     thinkingConfig = ThinkingConfig(enableThinking = false)
                 )
             )
+            val vaultCtx = memoryContextProvider(rawTranscript).trim()
+            val rawPrompt = LiteRtPromptHelper.buildCleanPrompt(rawTranscript, activeApp)
+            val cleanPrompt = if (vaultCtx.isNotEmpty()) "$vaultCtx\n$rawPrompt" else rawPrompt
             val rawReply = try {
-                val msg = cleanConv.sendMessage(LiteRtPromptHelper.buildCleanPrompt(rawTranscript, activeApp))
+                val msg = cleanConv.sendMessage(cleanPrompt)
                 extractText(msg)
             } finally {
                 try {

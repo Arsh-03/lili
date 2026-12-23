@@ -77,6 +77,18 @@ class JarvisApp : Application() {
     lateinit var assistantSettings: com.jarvis.core.storage.AssistantSettingsStore
         private set
 
+    lateinit var notesStore: com.jarvis.core.vault.NotesStore
+        private set
+
+    lateinit var memoryStore: com.jarvis.core.vault.MemoryStore
+        private set
+
+    lateinit var commitmentStore: com.jarvis.core.vault.CommitmentStore
+        private set
+
+    lateinit var localMcpRegistry: com.jarvis.core.vault.LocalMcpRegistry
+        private set
+
     /** Hooks overridden by Feature 26 Vault stores; fallback persists safely in encrypted localStore. */
     @Volatile
     var onSaveDictatedNote: ((String) -> String)? = null
@@ -106,6 +118,49 @@ class JarvisApp : Application() {
         val kvBackend = SharedPrefsKeyValueBackend(localStore)
         assistantSettings = com.jarvis.core.storage.AssistantSettingsStore(kvBackend)
         inboxStore = com.jarvis.core.notifications.NotificationInboxStore(kvBackend)
+        notesStore = com.jarvis.core.vault.NotesStore(kvBackend)
+        memoryStore = com.jarvis.core.vault.MemoryStore(kvBackend)
+        commitmentStore = com.jarvis.core.vault.CommitmentStore(kvBackend)
+        localMcpRegistry = com.jarvis.core.vault.LocalMcpRegistry(
+            notesStore = notesStore,
+            memoryStore = memoryStore,
+            commitmentStore = commitmentStore,
+            inboxStore = inboxStore,
+            onCreateCalendarEvent = { title, startMs, desc ->
+                com.jarvis.core.vault.AndroidCalendarHelper.openCalendarEvent(this, title, startMs, description = desc)
+            },
+            onSetAlarm = { hour, minute, msg ->
+                com.jarvis.core.vault.AndroidCalendarHelper.openSetAlarm(this, hour, minute, msg)
+            },
+            onSetTimer = { seconds, msg ->
+                com.jarvis.core.vault.AndroidCalendarHelper.openSetTimer(this, seconds, msg)
+            },
+            onSendInboxReply = { draftId, reply ->
+                val ok = com.jarvis.core.notifications.ReplyHandleRegistry.sendReply(this, draftId, reply)
+                if (ok) {
+                    inboxStore.removeDraft(draftId, "Replied via MCP")
+                    com.jarvis.core.service.ReplyNotificationHelper.dismissDraft(this, draftId)
+                    com.jarvis.core.widget.QuickReplyWidgetProvider.updateAllWidgets(this)
+                }
+                ok
+            }
+        )
+        onSaveDictatedNote = { text ->
+            val saved = notesStore.add(text)
+            if (saved != null) "Saved note to Vault: \"${saved.title}\"" else "Nothing to save."
+        }
+        onAddDictatedReminder = { text ->
+            val detected = com.jarvis.core.vault.CommitmentDetector.detect(text)
+            val title = detected?.title ?: text.take(96)
+            val due = detected?.dueEpochMs
+            val saved = commitmentStore.add(title = title, sourceText = text, dueEpochMs = due, speakerLabel = "OWNER")
+            if (saved != null) {
+                val timeHint = if (due != null) " (time parsed)" else ""
+                "Saved commitment$timeHint: \"${saved.title}\""
+            } else {
+                "Nothing to save."
+            }
+        }
         ttsEngine = KokoroTtsEngine(
             context = this,
             modelDir = ModelPaths.kokoroDir(filesDir),
@@ -141,7 +196,8 @@ class JarvisApp : Application() {
             litertDir = ModelPaths.litertDir(filesDir),
             cacheDir = java.io.File(cacheDir, "litertlm"),
             hasMemoryHeadroom = { memoryMonitor.refresh().canLoadFallbackModel() },
-            personaPromptProvider = { assistantSettings.effectivePersonaPrompt() }
+            personaPromptProvider = { assistantSettings.effectivePersonaPrompt() },
+            memoryContextProvider = { query -> memoryStore.buildPromptContext(query, notesStore) }
         )
         val nativeFallbackRuntime = com.jarvis.core.agent.NativeFallbackRuntime()
         val compositeFallbackRuntime = object : com.jarvis.core.agent.FallbackRuntime {
@@ -246,6 +302,25 @@ class JarvisApp : Application() {
             agentController.state.value.pendingPrompt != null
         }
         VoiceForegroundService.setWakeRequired(true)
+        VoiceForegroundService.setPocketLazyMode(assistantSettings.current().pocketLazyMode)
+        VoiceForegroundService.onAmbientUtterance = { text, label ->
+            if (label == com.jarvis.core.audio.SpeakerLabel.OWNER) {
+                val detected = com.jarvis.core.vault.CommitmentDetector.detect(text)
+                if (detected != null) {
+                    val saved = commitmentStore.add(
+                        title = detected.title,
+                        sourceText = detected.sourceText,
+                        dueEpochMs = detected.dueEpochMs,
+                        speakerLabel = label.name
+                    )
+                    if (saved != null) {
+                        com.jarvis.core.service.FloatingBubbleService.showFeedbackPill(
+                            "Commitment noted: ${saved.title.take(36)}"
+                        )
+                    }
+                }
+            }
+        }
         VoiceForegroundService.customTranscriber = { pcm, sampleRate ->
             if (useWhisperWhenReady && whisperEngine.checkAvailability() == SttAvailability.READY) {
                 val text = whisperEngine.transcribe(pcm, sampleRate)

@@ -2,7 +2,7 @@
 
 Air-gapped Android Kotlin + Jetpack Compose + C++ JNI AI agent (`arm64-v8a`, **NO `INTERNET` permission**, `CACTUS_TELEMETRY=0`, 8 GB RAM target).
 
-> **Current baseline:** **`build-30`+** (Features `16`–`25` pushed; strictly air-gapped). See [`docs/summary.md`](docs/summary.md) for the full changelog of completed features `01`–`25`. *(Air/hand gestures via MediaPipe Hands intentionally dropped to avoid 150–300 MB extra RAM and continuous battery/camera overhead.)*
+> **Current baseline:** **`build-31`+** (Features `16`–`26` pushed; final 100% air-gapped tag). See [`docs/summary.md`](docs/summary.md) for the full changelog of completed features `01`–`26`. *(Air/hand gestures via MediaPipe Hands intentionally dropped to avoid 150–300 MB extra RAM and continuous battery/camera overhead.)*
 
 ---
 

@@ -5,10 +5,17 @@ import com.jarvis.core.storage.ModelPaths
 import java.io.File
 import java.util.Locale
 
+enum class SpeakerLabel {
+    OWNER,
+    OTHER,
+    UNENROLLED
+}
+
 data class SpeakerVerifyResult(
     val allowed: Boolean,
     val score: Double?,
-    val status: String
+    val status: String,
+    val label: SpeakerLabel = SpeakerLabel.UNENROLLED
 )
 
 /**
@@ -137,48 +144,67 @@ class SpeakerVerifierEngine(
     fun verify(pcmSamples: ShortArray, clipSampleRate: Int = sampleRate): SpeakerVerifyResult {
         val current = store.load()
         if (!current.enabled) {
-            return SpeakerVerifyResult(allowed = true, score = null, status = "LOCK_OFF")
+            return SpeakerVerifyResult(allowed = true, score = null, status = "LOCK_OFF", label = SpeakerLabel.UNENROLLED)
         }
         if (!current.isEnrolled || current.embedding == null) {
-            return SpeakerVerifyResult(allowed = false, score = null, status = "NOT_ENROLLED")
+            return SpeakerVerifyResult(allowed = false, score = null, status = "NOT_ENROLLED", label = SpeakerLabel.UNENROLLED)
         }
+        return verifyAgainstEnrolled(current, pcmSamples, clipSampleRate)
+    }
+
+    /**
+     * Classifies who spoke an ambient clip for Pocket / Lazy Mode commitment capture.
+     * Never returns OWNER unless an enrolled voiceprint actually matches above threshold.
+     */
+    fun classifyLabel(pcmSamples: ShortArray, clipSampleRate: Int = sampleRate): SpeakerLabel {
+        val current = store.load()
+        if (!current.isEnrolled || current.embedding == null) return SpeakerLabel.UNENROLLED
+        return verifyAgainstEnrolled(current, pcmSamples, clipSampleRate).label
+    }
+
+    private fun verifyAgainstEnrolled(
+        current: StoredVoiceprint,
+        pcmSamples: ShortArray,
+        clipSampleRate: Int
+    ): SpeakerVerifyResult {
+        val enrolledEmb = current.embedding ?: return SpeakerVerifyResult(false, null, "NOT_ENROLLED", SpeakerLabel.UNENROLLED)
         synchronized(lock) {
             val activeName = activeModelName()
             if (activeName == "none") {
                 lastStatus = "MODEL_MISSING"
                 lastScore = null
-                return SpeakerVerifyResult(false, null, "BLOCKED (speaker model missing)")
+                return SpeakerVerifyResult(false, null, "BLOCKED (speaker model missing)", SpeakerLabel.UNENROLLED)
             }
             if (current.modelName.isNotEmpty() && current.modelName != activeName) {
                 lastStatus = "RE_ENROLL_REQUIRED"
                 lastScore = null
-                return SpeakerVerifyResult(false, null, "BLOCKED (model changed — re-enroll)")
+                return SpeakerVerifyResult(false, null, "BLOCKED (model changed — re-enroll)", SpeakerLabel.UNENROLLED)
             }
             if (!ensureLoadedLocked()) {
                 lastStatus = "INIT_FAILED"
                 lastScore = null
-                return SpeakerVerifyResult(false, null, "BLOCKED (speaker init failed)")
+                return SpeakerVerifyResult(false, null, "BLOCKED (speaker init failed)", SpeakerLabel.UNENROLLED)
             }
             if (pcmSamples.size < MIN_SPEECH_SAMPLES) {
                 lastStatus = "TOO_SHORT"
                 lastScore = null
-                return SpeakerVerifyResult(false, null, "BLOCKED (clip too short to verify)")
+                return SpeakerVerifyResult(false, null, "BLOCKED (clip too short to verify)", SpeakerLabel.OTHER)
             }
             val emb = extractEmbeddingLocked(pcmSamples, clipSampleRate) ?: run {
                 lastStatus = "EXTRACT_FAILED"
                 lastScore = null
-                return SpeakerVerifyResult(false, null, "BLOCKED (voice extract failed)")
+                return SpeakerVerifyResult(false, null, "BLOCKED (voice extract failed)", SpeakerLabel.UNENROLLED)
             }
-            val score = VoiceprintMath.cosineSimilarity(emb, current.embedding)
+            val score = VoiceprintMath.cosineSimilarity(emb, enrolledEmb)
             lastScore = score
             val scoreText = String.format(Locale.US, "%.2f", score)
             val threshText = String.format(Locale.US, "%.2f", current.threshold)
             return if (VoiceprintMath.isMatch(score, current.threshold)) {
                 lastStatus = "MATCH ($scoreText)"
-                SpeakerVerifyResult(true, score, "MATCH ($scoreText)")
+                SpeakerVerifyResult(true, score, "MATCH ($scoreText)", SpeakerLabel.OWNER)
             } else {
                 lastStatus = "REJECTED ($scoreText < $threshText)"
-                SpeakerVerifyResult(false, score, "REJECTED ($scoreText < $threshText)")
+                SpeakerVerifyResult(false, score, "REJECTED ($scoreText < $threshText)", SpeakerLabel.OTHER)
             }
         }
     }

@@ -52,6 +52,7 @@ data class VoiceServiceState(
     val speakerLockEnabled: Boolean = false,
     val speakerEnrollRemaining: Int = 0,
     val ttsSpeaking: Boolean = false,
+    val pocketLazyMode: Boolean = false,
     val lastRms: Double = 0.0,
     val lastTranscript: String = "",
     val lastNormalizedTranscript: String = "",
@@ -82,6 +83,20 @@ class VoiceForegroundService : Service() {
         /** Wired by Phase 4 ConfidenceRouter to handle real transcribed text. */
         @Volatile
         var onTranscript: ((String) -> Unit)? = null
+
+        /** Wired by Feature 26 Pocket/Lazy Mode to inspect ambient speech for OWNER commitments. */
+        @Volatile
+        var onAmbientUtterance: ((String, com.jarvis.core.audio.SpeakerLabel) -> Unit)? = null
+
+        /** Passive Pocket/Lazy Mode: ignores noise/commands unless wake-called, scans OWNER speech for commitments. */
+        @Volatile
+        var pocketLazyMode: Boolean = false
+            private set
+
+        fun setPocketLazyMode(enabled: Boolean) {
+            pocketLazyMode = enabled
+            _state.value = _state.value.copy(pocketLazyMode = enabled)
+        }
 
         /** Optional higher-accuracy STT backend (e.g. sherpa-onnx Whisper). Return null to use Whistle. */
         @Volatile
@@ -548,11 +563,28 @@ class VoiceForegroundService : Service() {
                     return
                 }
                 WakeGateResult.Ignored -> {
+                    val label = if (pocketLazyMode) {
+                        speakerVerifier?.classifyLabel(pcmChunk, SAMPLE_RATE)
+                            ?: com.jarvis.core.audio.SpeakerLabel.UNENROLLED
+                    } else {
+                        com.jarvis.core.audio.SpeakerLabel.UNENROLLED
+                    }
+                    if (pocketLazyMode && label == com.jarvis.core.audio.SpeakerLabel.OWNER) {
+                        onAmbientUtterance?.invoke(trimmed, label)
+                    }
+                    val note = when {
+                        pocketLazyMode && label == com.jarvis.core.audio.SpeakerLabel.OWNER ->
+                            "(pocket: checked OWNER for commitments)"
+                        pocketLazyMode ->
+                            "(pocket: ignored ${label.name})"
+                        else -> "(ignored — say \"Lili\" first)"
+                    }
                     _state.value = _state.value.copy(
                         status = "LISTENING",
                         activeEngine = engineLabel,
+                        speakerStatus = if (pocketLazyMode) label.name else _state.value.speakerStatus,
                         lastTranscript = trimmed,
-                        lastNormalizedTranscript = "(ignored — say \"Lili\" first)",
+                        lastNormalizedTranscript = note,
                         lastError = null
                     )
                     return

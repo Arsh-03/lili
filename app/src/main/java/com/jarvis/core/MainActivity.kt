@@ -614,13 +614,18 @@ private fun DiagnosticsScreen(
                             val json = com.jarvis.core.storage.SetupBackupManager.exportJson(
                                 voiceprintStore = app.voiceprintStore,
                                 dialectNormalizer = dialectNormalizer,
-                                contactAliases = app.contactAliases
+                                contactAliases = app.contactAliases,
+                                inboxStore = app.inboxStore,
+                                notesStore = app.notesStore,
+                                memoryStore = app.memoryStore,
+                                commitmentStore = app.commitmentStore,
+                                assistantSettings = app.assistantSettings
                             )
                             val msg = try {
                                 safCtx.contentResolver.openOutputStream(uri)?.use { out ->
                                     out.write(json.toByteArray(Charsets.UTF_8))
                                 }
-                                "Backup saved offline (voiceprint + aliases)."
+                                "Backup v2 saved offline (voiceprint, aliases, VIP, Vault, persona & voice)."
                             } catch (t: Throwable) {
                                 "Backup failed: ${t.message}"
                             }
@@ -644,7 +649,12 @@ private fun DiagnosticsScreen(
                                     rawJson = text,
                                     voiceprintStore = app.voiceprintStore,
                                     dialectNormalizer = dialectNormalizer,
-                                    contactAliases = app.contactAliases
+                                    contactAliases = app.contactAliases,
+                                    inboxStore = app.inboxStore,
+                                    notesStore = app.notesStore,
+                                    memoryStore = app.memoryStore,
+                                    commitmentStore = app.commitmentStore,
+                                    assistantSettings = app.assistantSettings
                                 ).message
                             } catch (t: Throwable) {
                                 "Restore failed: ${t.message}"
@@ -748,6 +758,19 @@ private fun DiagnosticsScreen(
                         Text(if (!voiceState.wakeRequired) "Direct ✓" else "Direct")
                     }
                 }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(onClick = {
+                        val next = !voiceState.pocketLazyMode
+                        JarvisApp.instance.assistantSettings.setPocketLazyMode(next)
+                        VoiceForegroundService.setPocketLazyMode(next)
+                    }) {
+                        Text(if (voiceState.pocketLazyMode) "Pocket / Lazy Mode: ON ✓" else "Pocket / Lazy Mode: OFF")
+                    }
+                }
+                Text(
+                    "Pocket Mode listens lazily for OWNER promises (>3 words) to log commitments without executing commands.",
+                    style = MaterialTheme.typography.labelSmall
+                )
                 val uiContext = androidx.compose.ui.platform.LocalContext.current
                 Text("Mic DSP (Natural Speech vs Noisy Outdoors):", style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1140,6 +1163,147 @@ private fun DiagnosticsScreen(
                         ) {
                             Text("★ $name", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                             OutlinedButton(onClick = { inboxStore.removeVip(name) }) { Text("Del") }
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val app = JarvisApp.instance
+                val vaultCtx = androidx.compose.ui.platform.LocalContext.current
+                val notes by app.notesStore.notes.collectAsState()
+                val memories by app.memoryStore.memories.collectAsState()
+                val commitments by app.commitmentStore.commitments.collectAsState()
+                var noteInput by remember { mutableStateOf("") }
+                var memKey by remember { mutableStateOf("") }
+                var memValue by remember { mutableStateOf("") }
+                var vaultTab by remember { mutableStateOf(0) } // 0=Commitments, 1=Notes, 2=Memory
+
+                Text("Local MCP Vault (Offline)", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Tools: ${app.localMcpRegistry.tools.size} local • Commitments: ${commitments.count { it.status == com.jarvis.core.vault.CommitmentStatus.PENDING }} pending • Notes: ${notes.size} • Memory: ${memories.size}",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    OutlinedButton(onClick = { vaultTab = 0 }, modifier = Modifier.weight(1f)) {
+                        Text(if (vaultTab == 0) "Tasks ✓" else "Tasks")
+                    }
+                    OutlinedButton(onClick = { vaultTab = 1 }, modifier = Modifier.weight(1f)) {
+                        Text(if (vaultTab == 1) "Notes ✓" else "Notes")
+                    }
+                    OutlinedButton(onClick = { vaultTab = 2 }, modifier = Modifier.weight(1f)) {
+                        Text(if (vaultTab == 2) "Memory ✓" else "Memory")
+                    }
+                }
+
+                when (vaultTab) {
+                    0 -> {
+                        val visible = commitments.filterNot { it.status == com.jarvis.core.vault.CommitmentStatus.DISMISSED }.take(6)
+                        if (visible.isEmpty()) {
+                            Text("No commitments yet. Enable Pocket Mode or save from Dictate.", style = MaterialTheme.typography.bodySmall)
+                        } else {
+                            visible.forEach { item ->
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        "[${item.status.name}] ${item.title}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                    val dueText = item.dueEpochMs?.let {
+                                        java.text.SimpleDateFormat("EEE d MMM, HH:mm", Locale.US).format(java.util.Date(it))
+                                    } ?: "No specific time parsed"
+                                    Text("$dueText • speaker=${item.speakerLabel}", style = MaterialTheme.typography.labelSmall)
+                                    if (item.status == com.jarvis.core.vault.CommitmentStatus.PENDING) {
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Button(onClick = {
+                                                val ok = com.jarvis.core.vault.AndroidCalendarHelper.openCalendarEvent(
+                                                    context = vaultCtx,
+                                                    title = item.title,
+                                                    startEpochMs = item.dueEpochMs,
+                                                    description = item.sourceText
+                                                )
+                                                if (ok) {
+                                                    app.commitmentStore.updateStatus(
+                                                        item.id,
+                                                        com.jarvis.core.vault.CommitmentStatus.ADDED
+                                                    )
+                                                }
+                                            }) { Text("Add to Calendar") }
+                                            OutlinedButton(onClick = {
+                                                app.commitmentStore.updateStatus(
+                                                    item.id,
+                                                    com.jarvis.core.vault.CommitmentStatus.DISMISSED
+                                                )
+                                            }) { Text("Dismiss") }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    1 -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = noteInput,
+                                onValueChange = { noteInput = it },
+                                label = { Text("Add encrypted note") },
+                                singleLine = true,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(onClick = {
+                                app.notesStore.add(noteInput)
+                                noteInput = ""
+                            }) { Text("Save") }
+                        }
+                        notes.take(6).forEach { n ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("• ${n.content.take(90)}", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                                OutlinedButton(onClick = { app.notesStore.delete(n.id) }) { Text("Del") }
+                            }
+                        }
+                    }
+                    2 -> {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(
+                                value = memKey,
+                                onValueChange = { memKey = it },
+                                label = { Text("Key (e.g. home)") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.42f)
+                            )
+                            OutlinedTextField(
+                                value = memValue,
+                                onValueChange = { memValue = it },
+                                label = { Text("Fact/pref") },
+                                singleLine = true,
+                                modifier = Modifier.weight(0.58f)
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                app.memoryStore.remember(memKey, memValue)
+                                memKey = ""
+                                memValue = ""
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("Remember Offline") }
+                        memories.take(6).forEach { m ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    "• ${m.key}: ${m.value}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedButton(onClick = { app.memoryStore.delete(m.id) }) { Text("Del") }
+                            }
                         }
                     }
                 }
