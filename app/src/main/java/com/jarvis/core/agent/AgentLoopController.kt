@@ -47,6 +47,42 @@ class AgentLoopController(
                 normalizer.normalize(trimmed).normalized
             }
 
+            // Fast zero-latency reflex path for obvious, reversible commands (skips Needle 3 + node dump).
+            val reflexCall = FastCommandMatcher.match(normalized)
+            if (reflexCall != null) {
+                val reflexResult = if (reflexCall.name == ToolRegistry.SCROLL_SCREEN) {
+                    val (activePkg, _) = getScreenSnapshot()
+                    when (val decision = router.decide(RouterResponse(listOf(reflexCall), 1.0), activePkg)) {
+                        is RouteDecision.BlockedByGuard -> {
+                            val blockedState = recordState(
+                                raw = trimmed,
+                                normalized = normalized,
+                                decision = "BLOCKED (${decision.packageName})",
+                                routeRaw = """{"reflex":true,"tool":"${reflexCall.name}"}""",
+                                pendingPrompt = null,
+                                result = decision.reason
+                            )
+                            _state.value = blockedState
+                            return blockedState
+                        }
+                        else -> executor.execute(reflexCall)
+                    }
+                } else {
+                    executor.execute(reflexCall)
+                }
+                val summary = "${if (reflexResult.ok) "OK" else "FAIL"} ${reflexResult.tool}: ${reflexResult.detail}"
+                val reflexState = recordState(
+                    raw = trimmed,
+                    normalized = normalized,
+                    decision = "REFLEX_EXECUTE (1.00)",
+                    routeRaw = """{"reflex":true,"tool":"${reflexCall.name}","args":${reflexCall.argsJson}}""",
+                    pendingPrompt = null,
+                    result = summary
+                )
+                _state.value = reflexState
+                return reflexState
+            }
+
             val (activePackage, screenJson) = getScreenSnapshot()
             val rawRoute = routeWithModel(normalized, screenJson, ToolRegistry.toCompactJson())
             val parsed = NeedleResponseParser.parse(rawRoute)

@@ -32,7 +32,34 @@ class AgentLoopControllerTest {
     }
 
     @Test
-    fun normalizesDialectAndAutoExecutesHighConfidenceCall() {
+    fun normalizesDialectAndReflexExecutesFlashlightWithoutModel() {
+        val handler = FakeHandler()
+        var modelCalled = false
+        var screenQueried = false
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { _, _, _ ->
+                modelCalled = true
+                """{"function_calls":[],"confidence":0.0}"""
+            },
+            getScreenSnapshot = {
+                screenQueried = true
+                "com.android.launcher" to "[]"
+            }
+        )
+
+        val state = controller.processCommand("torch on kar")
+        assertEquals("turn on flashlight", state.lastNormalizedCommand)
+        assertEquals("REFLEX_EXECUTE (1.00)", state.lastDecision)
+        assertEquals(false, modelCalled)
+        assertEquals(false, screenQueried)
+        assertEquals(listOf("toggle_system(flashlight=on)"), handler.executed)
+    }
+
+    @Test
+    fun highConfidenceModelCallStillAutoExecutes() {
         val handler = FakeHandler()
         var seenTranscript = ""
         val controller = AgentLoopController(
@@ -41,19 +68,35 @@ class AgentLoopControllerTest {
             executor = ToolExecutor(handler),
             routeWithModel = { transcript, _, _ ->
                 seenTranscript = transcript
-                """{"function_calls":[{"name":"toggle_system","arguments":{"setting":"flashlight","state":"on"}}],"confidence":0.92}"""
+                """{"function_calls":[{"name":"click_node","arguments":{"id":7}}],"confidence":0.92}"""
             },
-            getScreenSnapshot = { "com.android.launcher" to "[]" }
+            getScreenSnapshot = { "com.android.settings" to """[[7,"Wi-Fi","button",100,200]]""" }
         )
 
-        val state = controller.processCommand("torch on kar")
-        assertEquals("turn on flashlight", seenTranscript)
+        val state = controller.processCommand("wifi daba do")
+        assertEquals("wifi click", seenTranscript)
         assertTrue(state.lastDecision.startsWith("AUTO_EXECUTE"))
-        assertEquals(listOf("toggle_system(flashlight=on)"), handler.executed)
+        assertEquals(listOf("click_node(7)"), handler.executed)
     }
 
     @Test
-    fun mediumConfidenceWaitsForConfirmOrCancelInDialect() {
+    fun reflexScrollStillRespectsPackageGuard() {
+        val handler = FakeHandler()
+        val controller = AgentLoopController(
+            router = ConfidenceRouter(),
+            normalizer = DialectNormalizer(),
+            executor = ToolExecutor(handler),
+            routeWithModel = { _, _, _ -> error("Model must not be called for reflex scroll") },
+            getScreenSnapshot = { "com.phonepe.app" to "[]" }
+        )
+
+        val blocked = controller.processCommand("scroll down")
+        assertTrue(blocked.lastDecision.startsWith("BLOCKED"))
+        assertTrue(handler.executed.isEmpty())
+    }
+
+    @Test
+    fun mediumConfidenceMutatingActionWaitsForConfirmOrCancelInDialect() {
         val handler = FakeHandler()
         val spokenPrompts = mutableListOf<String>()
         val controller = AgentLoopController(
@@ -61,13 +104,13 @@ class AgentLoopControllerTest {
             normalizer = DialectNormalizer(),
             executor = ToolExecutor(handler),
             routeWithModel = { _, _, _ ->
-                """{"function_calls":[{"name":"scroll_screen","arguments":{"direction":"down"}}],"confidence":0.55}"""
+                """{"function_calls":[{"name":"click_node","arguments":{"id":3}}],"confidence":0.55}"""
             },
-            getScreenSnapshot = { "com.android.settings" to "[]" },
+            getScreenSnapshot = { "com.android.settings" to """[[3,"Send","button",100,200]]""" },
             onSpeakPrompt = { spokenPrompts.add(it) }
         )
 
-        val pending = controller.processCommand("scroll down")
+        val pending = controller.processCommand("click send")
         assertTrue(pending.lastDecision.startsWith("CONFIRM"))
         assertNotNull(pending.pendingPrompt)
         assertEquals(1, spokenPrompts.size)
@@ -83,10 +126,10 @@ class AgentLoopControllerTest {
         val confirmed = controller.processCommand("haan")
         assertTrue(confirmed.lastDecision.startsWith("CONFIRMED"))
         assertNull(confirmed.pendingPrompt)
-        assertEquals(listOf("scroll_screen(down)"), handler.executed)
+        assertEquals(listOf("click_node(3)"), handler.executed)
 
         // Start another pending call and cancel with Marathi negative.
-        controller.processCommand("scroll down")
+        controller.processCommand("click send")
         val cancelled = controller.processCommand("nako")
         assertEquals("CANCELLED", cancelled.lastDecision)
         assertNull(cancelled.pendingPrompt)

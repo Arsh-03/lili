@@ -58,4 +58,27 @@ class ConfidenceRouterTest {
         )
         assertTrue(decision is RouteDecision.BlockedByGuard)
     }
+
+    @Test
+    fun lowRiskToolsAutoExecuteAtMediumConfidenceWhileUiMutationsConfirm() {
+        val router = ConfidenceRouter()
+        val toggle = ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"flashlight","state":"on"}""")
+        val scroll = ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"down"}""")
+        val launch = ToolCall(ToolRegistry.LAUNCH_APP, """{"package_name":"settings"}""")
+        val inspect = ToolCall(ToolRegistry.INSPECT_CAMERA, """{"query":"what is this"}""")
+
+        assertTrue(router.decide(RouterResponse(listOf(toggle), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
+        assertTrue(router.decide(RouterResponse(listOf(scroll), 0.50), "com.android.settings") is RouteDecision.AutoExecute)
+        assertTrue(router.decide(RouterResponse(listOf(launch), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
+        assertTrue(router.decide(RouterResponse(listOf(inspect), 0.50), "com.android.launcher") is RouteDecision.AutoExecute)
+
+        // Low-risk scroll is still blocked in sensitive packages.
+        assertTrue(router.decide(RouterResponse(listOf(scroll), 0.50), "com.phonepe.app") is RouteDecision.BlockedByGuard)
+
+        // Below confirmThreshold (<0.35), even low-risk calls still fall back.
+        assertTrue(router.decide(RouterResponse(listOf(toggle), 0.20), "com.android.launcher") is RouteDecision.FallbackToLlm)
+
+        // Mutating UI tap/type tools still require confirmation at 0.50.
+        assertTrue(router.decide(RouterResponse(listOf(sampleCall), 0.50), "com.android.settings") is RouteDecision.RequestConfirmation)
+    }
 }

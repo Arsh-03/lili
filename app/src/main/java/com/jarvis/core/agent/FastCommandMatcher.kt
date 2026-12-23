@@ -1,0 +1,100 @@
+package com.jarvis.core.agent
+
+/**
+ * Zero-latency (<1 ms) reflex matcher for unambiguous, reversible device commands
+ * (flashlight, wifi/bluetooth/dnd panel, scroll, settings, camera).
+ *
+ * Skips Needle 3 inference and full Accessibility tree dumps for obvious phrases
+ * like "turn on flashlight" or "scroll down", cutting command latency by ~0.6–1.0s.
+ * Ambiguous or UI-targeted requests ("click ...", "type ...", "open whatsapp")
+ * return null and continue through Needle 3 as usual.
+ */
+object FastCommandMatcher {
+    fun match(normalizedCommand: String): ToolCall? {
+        var cmd = normalizedCommand
+            .trim()
+            .lowercase()
+            .replace(MULTI_SPACE, " ")
+            .trimStart('.', '!', ',', '?')
+            .trimEnd('.', '!', ',', '?')
+            .replace("wi-fi", "wifi")
+            .replace(DND_PHRASE_REGEX, "dnd")
+        if (cmd.isEmpty()) return null
+
+        // Refuse negated commands ("don't turn on flashlight", "do not turn on do not disturb").
+        if (NEGATION_REGEX.containsMatchIn(cmd)) return null
+
+        // Strip polite/wake prefixes, trailing "please", and standalone "the" emitted by Whisper.
+        cmd = cmd
+            .replace(POLITE_PREFIX_REGEX, "")
+            .replace(TRAILING_PLEASE_REGEX, "")
+            .replace(ARTICLE_THE_REGEX, " ")
+            .replace(MULTI_SPACE, " ")
+            .trim()
+        if (cmd.isEmpty()) return null
+
+        // Exact & unambiguous flashlight / torch / system / scroll / app commands
+        when (cmd) {
+            "turn on flashlight", "flashlight on", "torch on", "turn flashlight on",
+            "switch on flashlight", "turn on torch", "switch on torch", "turn torch on" ->
+                return ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"flashlight","state":"on"}""")
+
+            "turn off flashlight", "flashlight off", "torch off", "turn flashlight off",
+            "switch off flashlight", "turn off torch", "switch off torch", "turn torch off" ->
+                return ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"flashlight","state":"off"}""")
+
+            "turn on wifi", "wifi on", "turn wifi on", "switch on wifi" ->
+                return ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"wifi","state":"on"}""")
+
+            "turn off wifi", "wifi off", "turn wifi off", "switch off wifi" ->
+                return ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"wifi","state":"off"}""")
+
+            "turn on bluetooth", "bluetooth on", "turn bluetooth on", "switch on bluetooth" ->
+                return ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"bluetooth","state":"on"}""")
+
+            "turn off bluetooth", "bluetooth off", "turn bluetooth off", "switch off bluetooth" ->
+                return ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"bluetooth","state":"off"}""")
+
+            "turn on dnd", "dnd on", "switch on dnd" ->
+                return ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"dnd","state":"on"}""")
+
+            "turn off dnd", "dnd off", "switch off dnd" ->
+                return ToolCall(ToolRegistry.TOGGLE_SYSTEM, """{"setting":"dnd","state":"off"}""")
+
+            "scroll down", "swipe down" ->
+                return ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"down"}""")
+
+            "scroll up", "swipe up" ->
+                return ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"up"}""")
+
+            "scroll left", "swipe left" ->
+                return ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"left"}""")
+
+            "scroll right", "swipe right" ->
+                return ToolCall(ToolRegistry.SCROLL_SCREEN, """{"direction":"right"}""")
+
+            "open settings", "launch settings", "settings" ->
+                return ToolCall(ToolRegistry.LAUNCH_APP, """{"package_name":"settings"}""")
+
+            "open camera", "launch camera" ->
+                return ToolCall(ToolRegistry.LAUNCH_APP, """{"package_name":"camera"}""")
+        }
+
+        // Camera inspect reflex phrases emitted by DialectNormalizer
+        if (cmd.startsWith("inspect camera")) {
+            val query = cmd.removePrefix("inspect camera").trim()
+                .ifEmpty { "Describe objects and visible text." }
+            return ToolCall(ToolRegistry.INSPECT_CAMERA, MiniJson.stringify(mapOf("query" to query)))
+        }
+
+        return null
+    }
+
+    private val MULTI_SPACE = Regex("\\s+")
+    private val DND_PHRASE_REGEX = Regex("\\bdo not disturb\\b")
+    private val NEGATION_REGEX = Regex("\\b(don't|dont|do not|never|not)\\b")
+    private val POLITE_PREFIX_REGEX =
+        Regex("^(?:(?:hey|hi|ok|okay)\\s+)?(?:lili\\s+)?(?:(?:please|can you|could you|would you)\\s+)*")
+    private val TRAILING_PLEASE_REGEX = Regex("\\s+please$")
+    private val ARTICLE_THE_REGEX = Regex("\\bthe\\b")
+}

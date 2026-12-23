@@ -24,7 +24,8 @@ sealed class RouteDecision {
  * Safety-gated confidence router for Needle 3 tool calls:
  * - Blocked package -> ALWAYS refuse (before any confidence check).
  * - > 0.75 with non-empty tool call -> Auto-execute.
- * - 0.35 .. 0.75 with non-empty tool call -> Speak confirmation via Kokoro TTS and wait for yes/no.
+ * - 0.35 .. 0.75 with low-risk reversible tool (toggle_system, scroll_screen, launch_app, inspect_camera) -> Auto-execute.
+ * - 0.35 .. 0.75 with mutating UI tool (click_node, click_xy, input_text) -> Speak confirmation via Kokoro TTS and wait for yes/no.
  * - < 0.35 or empty function_calls -> Route to FallbackLlmManager.
  */
 class ConfidenceRouter(
@@ -54,6 +55,10 @@ class ConfidenceRouter(
 
         return when {
             response.confidence > autoExecuteThreshold -> {
+                pendingConfirmation = null
+                RouteDecision.AutoExecute(call, response.confidence)
+            }
+            call.name in LOW_RISK_AUTO_TOOLS && response.confidence >= confirmThreshold -> {
                 pendingConfirmation = null
                 RouteDecision.AutoExecute(call, response.confidence)
             }
@@ -104,6 +109,15 @@ class ConfidenceRouter(
             ToolRegistry.CLICK_XY,
             ToolRegistry.INPUT_TEXT,
             ToolRegistry.SCROLL_SCREEN
+        )
+
+        // Reversible actions that should run immediately without an annoying yes/no prompt.
+        // Sensitive UI tap/type tools (click_node, click_xy, input_text) still require > 0.75.
+        private val LOW_RISK_AUTO_TOOLS = setOf(
+            ToolRegistry.TOGGLE_SYSTEM,
+            ToolRegistry.SCROLL_SCREEN,
+            ToolRegistry.LAUNCH_APP,
+            ToolRegistry.INSPECT_CAMERA
         )
     }
 }

@@ -1,0 +1,105 @@
+package com.jarvis.core
+
+import com.jarvis.core.agent.FastCommandMatcher
+import com.jarvis.core.agent.ToolRegistry
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FastCommandMatcherTest {
+    @Test
+    fun matchesFlashlightAndTorchVariantsIncludingWhisperFiller() {
+        val onCases = listOf(
+            "turn on flashlight",
+            "Turn on the flashlight.",
+            "Please turn on the flashlight!",
+            "hey lili can you turn on the torch",
+            "flashlight on",
+            "torch on",
+            "turn the flashlight on",
+            "switch on torch"
+        )
+        for (phrase in onCases) {
+            val call = FastCommandMatcher.match(phrase)
+            assertNotNull("Expected match for '$phrase'", call)
+            assertEquals(ToolRegistry.TOGGLE_SYSTEM, call!!.name)
+            assertEquals("""{"setting":"flashlight","state":"on"}""", call.argsJson)
+        }
+
+        val offCases = listOf(
+            "turn off flashlight",
+            "turn off the torch.",
+            "flashlight off please",
+            "torch off"
+        )
+        for (phrase in offCases) {
+            val call = FastCommandMatcher.match(phrase)
+            assertNotNull("Expected match for '$phrase'", call)
+            assertEquals(ToolRegistry.TOGGLE_SYSTEM, call!!.name)
+            assertEquals("""{"setting":"flashlight","state":"off"}""", call.argsJson)
+        }
+    }
+
+    @Test
+    fun matchesWifiBluetoothDndScrollAppsAndInspect() {
+        assertEquals(
+            """{"setting":"wifi","state":"on"}""",
+            FastCommandMatcher.match("turn on the wi-fi")?.argsJson
+        )
+        assertEquals(
+            """{"setting":"bluetooth","state":"off"}""",
+            FastCommandMatcher.match("bluetooth off")?.argsJson
+        )
+        assertEquals(
+            """{"setting":"dnd","state":"on"}""",
+            FastCommandMatcher.match("turn on do not disturb")?.argsJson
+        )
+        assertEquals(
+            """{"setting":"dnd","state":"off"}""",
+            FastCommandMatcher.match("turn off do not disturb")?.argsJson
+        )
+        assertEquals(
+            """{"direction":"down"}""",
+            FastCommandMatcher.match("scroll down")?.argsJson
+        )
+        assertEquals(
+            """{"direction":"left"}""",
+            FastCommandMatcher.match("swipe left")?.argsJson
+        )
+        assertEquals(
+            """{"package_name":"settings"}""",
+            FastCommandMatcher.match("open settings")?.argsJson
+        )
+        assertEquals(
+            """{"package_name":"camera"}""",
+            FastCommandMatcher.match("launch camera")?.argsJson
+        )
+
+        val inspect = FastCommandMatcher.match("inspect camera identify this object")
+        assertNotNull(inspect)
+        assertEquals(ToolRegistry.INSPECT_CAMERA, inspect!!.name)
+        assertTrue(inspect.argsJson.contains("identify this object"))
+    }
+
+    @Test
+    fun rejectsNegationsAppSpecificAndUiMutations() {
+        val rejected = listOf(
+            "",
+            "   ",
+            "don't turn on flashlight",
+            "do not turn on the torch",
+            "please do not turn on do not disturb",
+            "never scroll down",
+            "not wifi on",
+            "open whatsapp",
+            "click pay",
+            "type hello world",
+            "what is the weather today"
+        )
+        for (phrase in rejected) {
+            assertNull("Expected null for '$phrase'", FastCommandMatcher.match(phrase))
+        }
+    }
+}

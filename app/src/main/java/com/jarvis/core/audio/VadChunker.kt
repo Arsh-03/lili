@@ -20,7 +20,7 @@ interface WakeWordDetector {
 class VadChunker(
     private val sampleRate: Int = SAMPLE_RATE_HZ,
     private val speechThresholdRms: Double = 450.0,
-    private val silenceHangoverMs: Int = 700,
+    private val silenceHangoverMs: Int = 400,
     private val minSpeechMs: Int = 250,
     private val maxClipMs: Int = 29_500,
     private val preRollMs: Int = 300,
