@@ -142,8 +142,31 @@ object RgbaFrameUtils {
     }
 
     /**
+     * Fast sampled mean brightness (0..255) so CameraX one-shot capture skips dark
+     * auto-exposure startup frames before feeding Mirage.
+     */
+    fun estimateMeanLuma(rgba: ByteArray, width: Int, height: Int): Double {
+        val pixels = width * height
+        if (pixels <= 0 || rgba.size < pixels * 4) return 0.0
+        val step = (pixels / 1024).coerceAtLeast(1)
+        var sum = 0.0
+        var count = 0
+        var idx = 0
+        while (idx < pixels) {
+            val base = idx * 4
+            val r = rgba[base].toInt() and 0xFF
+            val g = rgba[base + 1].toInt() and 0xFF
+            val b = rgba[base + 2].toInt() and 0xFF
+            sum += 0.299 * r + 0.587 * g + 0.114 * b
+            count++
+            idx += step
+        }
+        return if (count == 0) 0.0 else sum / count
+    }
+
+    /**
      * Extracts a human-readable summary from raw `cactus_describe()` JSON output,
-     * combining description, high-confidence object scores, and OCR text lines.
+     * combining description/scene, object scores, and OCR text lines.
      */
     fun summarizeMirageJson(rawJson: String): String {
         val trimmed = rawJson.trim()
@@ -159,18 +182,19 @@ object RgbaFrameUtils {
         }
 
         val parts = mutableListOf<String>()
-        val text = listOf("description", "summary", "caption", "result")
+        val text = listOf("description", "scene", "summary", "caption", "result")
             .firstNotNullOfOrNull { key -> (obj[key] as? String)?.trim()?.takeIf { it.isNotEmpty() } }
         if (text != null) parts.add(text)
 
-        val objects = obj["objects"] as? List<*>
+        val objects = (obj["objects"] ?: obj["detections"] ?: obj["items"]) as? List<*>
         if (!objects.isNullOrEmpty()) {
             val formatted = objects.mapNotNull { entry ->
                 when (entry) {
                     is String -> entry.trim().takeIf { it.isNotEmpty() }
                     is Map<*, *> -> {
-                        val label = (entry["label"] ?: entry["name"])?.toString()?.trim()
-                            ?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                        val label = (entry["label"] ?: entry["name"] ?: entry["entity"]
+                            ?: entry["class"] ?: entry["category"])
+                            ?.toString()?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
                         val score = (entry["score"] as? Number)?.toDouble()
                         if (score != null) {
                             "$label (${(score * 100.0).toInt()}%)"
@@ -180,7 +204,7 @@ object RgbaFrameUtils {
                     }
                     else -> null
                 }
-            }.distinct().take(6)
+            }.distinct().take(8)
             if (formatted.isNotEmpty()) {
                 parts.add("Objects: ${formatted.joinToString(", ")}")
             }

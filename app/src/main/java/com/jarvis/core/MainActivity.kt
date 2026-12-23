@@ -482,6 +482,12 @@ private fun DiagnosticsScreen(
                 if (visionState.lastSummary.isNotEmpty()) {
                     Text("Last Scene: ${visionState.lastSummary}", style = MaterialTheme.typography.bodySmall)
                 }
+                if (visionState.lastResultJson.isNotEmpty()) {
+                    Text(
+                        "Raw Mirage: ${visionState.lastResultJson.take(220)}",
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                }
                 if (visionState.lastError != null) {
                     Text("Vision Error: ${visionState.lastError}", style = MaterialTheme.typography.bodySmall)
                 }

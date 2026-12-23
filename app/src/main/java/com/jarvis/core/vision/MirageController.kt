@@ -19,6 +19,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.lang.ref.WeakReference
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.coroutines.resume
@@ -45,7 +46,7 @@ interface CameraSessionController {
  * Binds CameraX ImageAnalysis to Mirage (~22 MB, 2-bit vision model via JNI).
  * - Packs RGBA frames stride-safely and rotates them upright for accurate OCR/grounding.
  * - Throttles live mode so native g_mutex stays responsive for speech/routing.
- * - Supports one-shot `inspectOnce()` that immediately releases CameraX ISP RAM afterward.
+ * - Supports one-shot `inspectOnce()` with auto-exposure warm-up that releases ISP RAM afterward.
  * - Ensures `closeCameraSession()` waits for main-thread `unbindAll()` before returning.
  */
 class MirageController(
@@ -56,6 +57,8 @@ class MirageController(
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val lastAnalyzeAtMs = AtomicLong(0L)
     private val pendingOneShot = AtomicReference<CompletableDeferred<String>?>(null)
+    private val oneShotSkipFrames = AtomicInteger(0)
+    private val oneShotStartedAtMs = AtomicLong(0L)
 
     @Volatile
     private var cameraProvider: ProcessCameraProvider? = null
@@ -158,7 +161,12 @@ class MirageController(
         pendingOneShot.getAndSet(deferred)?.cancel()
 
         if (!wasActive && lifecycleOwner != null) {
+            oneShotSkipFrames.set(3)
+            oneShotStartedAtMs.set(System.currentTimeMillis())
             startSession(lifecycleOwner, cleanQuery)
+        } else {
+            oneShotSkipFrames.set(0)
+            oneShotStartedAtMs.set(0L)
         }
 
         return try {
@@ -172,6 +180,7 @@ class MirageController(
                     }
         } finally {
             pendingOneShot.compareAndSet(deferred, null)
+            oneShotSkipFrames.set(0)
             if (!wasActive) {
                 closeCameraSession()
             }
@@ -218,15 +227,22 @@ class MirageController(
                 return
             }
 
+            // Skip initial dark/underexposed frames right after opening CameraX.
+            if (oneShot != null) {
+                val startedAt = oneShotStartedAtMs.get()
+                val elapsedMs = if (startedAt > 0L) now - startedAt else 9_999L
+                if (oneShotSkipFrames.get() > 0 && elapsedMs < 900L) {
+                    oneShotSkipFrames.decrementAndGet()
+                    return
+                }
+            }
+
             if (!NativeBridge.isLibraryLoaded()) {
                 val err = """{"ok":false,"error_code":"ENGINE_NOT_LINKED","message":"libjarvis_jni.so is not loaded."}"""
                 _state.value = _state.value.copy(lastError = "libjarvis_jni.so is not loaded.")
                 pendingOneShot.getAndSet(null)?.complete(err)
                 return
             }
-
-            lastAnalyzeAtMs.set(now)
-            _state.value = _state.value.copy(isAnalyzing = true)
 
             val plane = image.planes[0]
             val buffer = plane.buffer
@@ -241,6 +257,19 @@ class MirageController(
                 rowStride = plane.rowStride,
                 pixelStride = plane.pixelStride
             )
+
+            // If AE is still near-black on a freshly opened camera, wait briefly for a brighter frame.
+            if (oneShot != null) {
+                val startedAt = oneShotStartedAtMs.get()
+                val elapsedMs = if (startedAt > 0L) now - startedAt else 9_999L
+                if (elapsedMs < 1_800L && RgbaFrameUtils.estimateMeanLuma(packed, image.width, image.height) < 8.0) {
+                    return
+                }
+            }
+
+            lastAnalyzeAtMs.set(now)
+            _state.value = _state.value.copy(isAnalyzing = true)
+
             val upright = RgbaFrameUtils.rotateRgba(
                 src = packed,
                 width = image.width,

@@ -381,7 +381,7 @@ Java_com_jarvis_core_native_NativeBridge_analyzeFrame(
     // Do NOT include "description" in sections — Mirage rejects it as an unknown section name.
     static const char* kDefaultMirageOptions =
         "{\"fields\":[\"bbox\",\"score\"],"
-        "\"conf\":0.35,\"text_conf\":0.45,\"max_objects\":10,\"max_text_lines\":8}";
+        "\"conf\":0.20,\"text_conf\":0.35,\"max_objects\":12,\"max_text_lines\":8}";
     const char* options_ptr = (!query.empty() && query[0] == '{') ? query.c_str() : kDefaultMirageOptions;
 
     std::vector<char> out(65536, 0);

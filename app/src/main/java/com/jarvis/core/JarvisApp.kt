@@ -92,7 +92,12 @@ class JarvisApp : Application() {
 
         val actionHandler = AndroidToolActionHandler(
             context = this,
-            onInspectCamera = { query -> runMirageInspect(query) }
+            onInspectCamera = { query -> runMirageInspect(query) },
+            onBeforeTorchToggle = {
+                if (mirageController.isCameraActive()) {
+                    runBlocking { mirageController.closeCameraSession() }
+                }
+            }
         )
         agentController = AgentLoopController(
             router = ConfidenceRouter(),

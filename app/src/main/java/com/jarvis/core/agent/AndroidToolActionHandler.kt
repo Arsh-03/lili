@@ -15,7 +15,8 @@ import com.jarvis.core.service.JarvisAccessibilityService
  */
 class AndroidToolActionHandler(
     private val context: Context,
-    private val onInspectCamera: ((String) -> ToolExecutionResult)? = null
+    private val onInspectCamera: ((String) -> ToolExecutionResult)? = null,
+    private val onBeforeTorchToggle: (() -> Unit)? = null
 ) : ToolActionHandler {
 
     override fun launchApp(packageName: String): ToolExecutionResult {
@@ -131,6 +132,8 @@ class AndroidToolActionHandler(
 
     private fun toggleFlashlight(enable: Boolean): ToolExecutionResult {
         return try {
+            // Release CameraX if live vision is active so setTorchMode never hits CAMERA_IN_USE.
+            onBeforeTorchToggle?.invoke()
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
             val cameraId = cm.cameraIdList.firstOrNull { id ->
                 val chars = cm.getCameraCharacteristics(id)
@@ -138,7 +141,9 @@ class AndroidToolActionHandler(
                 val isBack = chars.get(CameraCharacteristics.LENS_FACING) ==
                     CameraCharacteristics.LENS_FACING_BACK
                 hasFlash && isBack
-            } ?: return ToolExecutionResult(false, ToolRegistry.TOGGLE_SYSTEM, "No rear flashlight found.")
+            } ?: cm.cameraIdList.firstOrNull { id ->
+                cm.getCameraCharacteristics(id).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            } ?: return ToolExecutionResult(false, ToolRegistry.TOGGLE_SYSTEM, "No flashlight found on device.")
 
             cm.setTorchMode(cameraId, enable)
             ToolExecutionResult(

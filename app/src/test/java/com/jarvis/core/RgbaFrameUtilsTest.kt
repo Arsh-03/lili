@@ -81,4 +81,19 @@ class RgbaFrameUtilsTest {
         assertEquals(2 * 2 * 4, resized.bytes.size)
         assertEquals(120.toByte(), resized.bytes[0])
     }
+
+    @Test
+    fun estimatesMeanLumaAndHandlesExtendedMirageKeys() {
+        val black = ByteArray(2 * 2 * 4) { 0 }
+        val bright = ByteArray(2 * 2 * 4) { 200.toByte() }
+        assertEquals(0.0, RgbaFrameUtils.estimateMeanLuma(black, 2, 2), 0.1)
+        assertEquals(200.0, RgbaFrameUtils.estimateMeanLuma(bright, 2, 2), 0.5)
+
+        assertEquals(
+            "A person standing indoors.\nObjects: person (61%)",
+            RgbaFrameUtils.summarizeMirageJson(
+                """{"scene":"A person standing indoors.","detections":[{"entity":"person","score":0.61}]}"""
+            )
+        )
+    }
 }
