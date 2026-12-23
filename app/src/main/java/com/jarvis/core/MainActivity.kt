@@ -882,6 +882,120 @@ private fun DiagnosticsScreen(
 
         Card(modifier = Modifier.fillMaxWidth()) {
             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                val inboxCtx = androidx.compose.ui.platform.LocalContext.current
+                val inboxStore = JarvisApp.instance.inboxStore
+                val drafts by inboxStore.drafts.collectAsState()
+                val vipCfg by inboxStore.vipConfig.collectAsState()
+                val inboxNote by inboxStore.lastEventNote.collectAsState()
+                var notifTick by remember { mutableStateOf(0) }
+                val notifGranted = remember(notifTick) {
+                    com.jarvis.core.service.LiliNotificationListenerService.isPermissionGranted(inboxCtx)
+                }
+                var vipInput by remember { mutableStateOf("") }
+
+                Text("Smart Inbox & Quick Reply", fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Notification Access: ${if (notifGranted) "GRANTED" else "NEEDED"} | Pending Drafts: ${drafts.size}"
+                )
+                Text(
+                    "Reads WhatsApp/Telegram/Signal/SMS/Instagram notifications locally (skips banks, UPI & OTPs). Approve replies via notification, home-screen widget, or below.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!notifGranted) {
+                        Button(onClick = {
+                            inboxCtx.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                        }) { Text("Enable Access") }
+                    }
+                    OutlinedButton(onClick = { notifTick++ }) { Text("Refresh") }
+                }
+                if (inboxNote.isNotEmpty()) {
+                    Text(inboxNote, style = MaterialTheme.typography.bodySmall)
+                }
+                drafts.take(5).forEach { d ->
+                    var editedReply by remember(d.id, d.draftReply) { mutableStateOf(d.draftReply) }
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            "${if (d.isVip) "★ VIP • " else ""}${d.sender} (${d.appLabel}): \"${d.incomingText}\"",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium
+                        )
+                        OutlinedTextField(
+                            value = editedReply,
+                            onValueChange = {
+                                editedReply = it
+                                inboxStore.updateDraftText(d.id, it)
+                            },
+                            label = { Text("Draft reply") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                enabled = d.canDirectReply,
+                                onClick = {
+                                    inboxCtx.sendBroadcast(
+                                        Intent(inboxCtx, com.jarvis.core.service.DraftActionReceiver::class.java).apply {
+                                            action = com.jarvis.core.service.ReplyNotificationHelper.ACTION_SEND_DRAFT
+                                            putExtra(com.jarvis.core.service.ReplyNotificationHelper.EXTRA_DRAFT_ID, d.id)
+                                        }
+                                    )
+                                }
+                            ) { Text("Send") }
+                            OutlinedButton(onClick = {
+                                inboxCtx.sendBroadcast(
+                                    Intent(inboxCtx, com.jarvis.core.service.DraftActionReceiver::class.java).apply {
+                                        action = com.jarvis.core.service.ReplyNotificationHelper.ACTION_DENY_DRAFT
+                                        putExtra(com.jarvis.core.service.ReplyNotificationHelper.EXTRA_DRAFT_ID, d.id)
+                                    }
+                                )
+                            }) { Text("Deny") }
+                        }
+                    }
+                }
+                Text(
+                    "VIP Unreplied Reminders (Timeout: ${vipCfg.timeoutMinutes} min)",
+                    style = MaterialTheme.typography.labelMedium
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (mins in com.jarvis.core.notifications.VipConfig.ALLOWED_TIMEOUTS) {
+                        OutlinedButton(onClick = { inboxStore.setVipTimeout(mins) }) {
+                            Text(if (vipCfg.timeoutMinutes == mins) "${mins}m ✓" else "${mins}m")
+                        }
+                    }
+                }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = vipInput,
+                        onValueChange = { vipInput = it },
+                        label = { Text("Add VIP name (e.g. Mumma)") },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(onClick = {
+                        inboxStore.addVip(vipInput)
+                        vipInput = ""
+                    }) { Text("Add") }
+                }
+                if (vipCfg.contacts.isNotEmpty()) {
+                    vipCfg.contacts.forEach { name ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("★ $name", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                            OutlinedButton(onClick = { inboxStore.removeVip(name) }) { Text("Del") }
+                        }
+                    }
+                }
+            }
+        }
+
+        Card(modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 val app = JarvisApp.instance
                 val deepBrain = app.liteRtEngine
                 val brainState by deepBrain.state.collectAsState()

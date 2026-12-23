@@ -68,6 +68,32 @@
         <receiver
             android:name=".service.ConfirmActionReceiver"
             android:exported="false" />
+
+        <receiver
+            android:name=".service.DraftActionReceiver"
+            android:exported="false" />
+
+        <service
+            android:name=".service.LiliNotificationListenerService"
+            android:exported="true"
+            android:label="Lili Smart Inbox"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".widget.QuickReplyWidgetProvider"
+            android:exported="true"
+            android:label="Lili Quick Reply">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/quick_reply_widget_info" />
+        </receiver>
     </application>
 
 </manifest>

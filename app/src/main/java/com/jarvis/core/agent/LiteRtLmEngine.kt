@@ -146,6 +146,38 @@ class LiteRtLmEngine(
         }
     }
 
+    /**
+     * Drafts a short reply ONLY if Gemma 4 E2B is already loaded in RAM (never causes surprise RAM spikes).
+     */
+    suspend fun draftReplyIfLoaded(sender: String, incomingText: String): String? = withContext(dispatcher) {
+        val loadedEngine = engine ?: return@withContext null
+        try {
+            val conv = loadedEngine.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of(
+                        "Write one short, natural, polite reply (max 18 words) on the user's behalf. " +
+                            "Output ONLY the reply text, no quotes."
+                    ),
+                    thinkingConfig = ThinkingConfig(enableThinking = false),
+                    maxOutputToken = 64
+                )
+            )
+            try {
+                extractText(conv.sendMessage("From $sender: \"$incomingText\""))
+                    .trim('"', '\'', ' ')
+                    .takeIf { it.isNotEmpty() }
+            } finally {
+                try {
+                    conv.close()
+                } catch (_: Throwable) {
+                    // Safe single-close.
+                }
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     fun clearChatHistory() {
         singleThread.execute {
             closeChatConversationOnly()

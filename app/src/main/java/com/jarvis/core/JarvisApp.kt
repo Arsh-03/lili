@@ -71,6 +71,9 @@ class JarvisApp : Application() {
     lateinit var contactAliases: com.jarvis.core.agent.ContactNameMatcher.ContactAliasResolver
         private set
 
+    lateinit var inboxStore: com.jarvis.core.notifications.NotificationInboxStore
+        private set
+
     lateinit var fallbackManager: FallbackLlmManager
         private set
 
@@ -91,6 +94,7 @@ class JarvisApp : Application() {
         memoryMonitor.refresh()
 
         val kvBackend = SharedPrefsKeyValueBackend(localStore)
+        inboxStore = com.jarvis.core.notifications.NotificationInboxStore(kvBackend)
         ttsEngine = KokoroTtsEngine(this, ModelPaths.kokoroDir(filesDir))
         whisperEngine = WhisperSttEngine(
             context = this,
