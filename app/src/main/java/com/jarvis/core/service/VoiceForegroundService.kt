@@ -22,6 +22,7 @@ import com.jarvis.core.MainActivity
 import com.jarvis.core.agent.DialectNormalizer
 import com.jarvis.core.agent.WakeGateResult
 import com.jarvis.core.agent.WakePhraseGate
+import com.jarvis.core.audio.SileroVadEngine
 import com.jarvis.core.audio.VadChunker
 import com.jarvis.core.audio.WakeWordDetector
 import com.jarvis.core.native.NativeBridge
@@ -41,6 +42,7 @@ data class VoiceServiceState(
     val isRunning: Boolean = false,
     val status: String = "STOPPED",
     val activeEngine: String = "WHISTLE",
+    val vadMode: String = "RMS",
     val dspStatus: String = "none",
     val wakeRequired: Boolean = true,
     val lastRms: Double = 0.0,
@@ -91,6 +93,10 @@ class VoiceForegroundService : Service() {
             requireWakePhrase = required
             _state.value = _state.value.copy(wakeRequired = required)
         }
+
+        /** Optional neural Silero VAD (falls back to RMS VadChunker if absent/unloaded). */
+        @Volatile
+        var sileroVadEngine: SileroVadEngine? = null
 
         /** Optional future openWakeWord detector hook (null = direct VAD mode). */
         @Volatile
@@ -225,13 +231,16 @@ class VoiceForegroundService : Service() {
         }
         val dspLabel = if (activeEffects.isEmpty()) "none" else activeEffects.joinToString("+")
 
+        val useSileroInitially = sileroVadEngine?.ensureLoaded() == true
         _state.value = VoiceServiceState(
             isRunning = true,
             status = "LISTENING",
+            vadMode = if (useSileroInitially) "SILERO" else "RMS",
             dspStatus = dspLabel,
             wakeRequired = requireWakePhrase
         )
         vadChunker.reset()
+        sileroVadEngine?.reset()
 
         captureJob = scope.launch {
             val frame = ShortArray(FRAME_SAMPLES)
@@ -252,17 +261,31 @@ class VoiceForegroundService : Service() {
                         }
                     }
 
-                    val chunk = vadChunker.processFrame(frame, readCount)
-                    _state.value = _state.value.copy(lastRms = vadChunker.lastRms)
-
-                    if (chunk != null) {
-                        handleSpeechChunk(chunk)
-                        if (wakeWordDetector != null) {
-                            wakeArmed = false
+                    val rms = computeQuickRms(frame, readCount)
+                    val silero = sileroVadEngine
+                    val sileroActive = silero?.ensureLoaded() == true
+                    if (sileroActive && silero != null) {
+                        val chunks = silero.processFrame(frame, readCount)
+                        _state.value = _state.value.copy(lastRms = rms, vadMode = "SILERO")
+                        for (chunk in chunks) {
+                            handleSpeechChunk(chunk)
+                            if (wakeWordDetector != null) {
+                                wakeArmed = false
+                            }
+                        }
+                    } else {
+                        val chunk = vadChunker.processFrame(frame, readCount)
+                        _state.value = _state.value.copy(lastRms = vadChunker.lastRms, vadMode = "RMS")
+                        if (chunk != null) {
+                            handleSpeechChunk(chunk)
+                            if (wakeWordDetector != null) {
+                                wakeArmed = false
+                            }
                         }
                     }
                 }
             } finally {
+                sileroVadEngine?.reset()
                 try { ns?.release() } catch (_: Throwable) {}
                 try { agc?.release() } catch (_: Throwable) {}
                 try { aec?.release() } catch (_: Throwable) {}
@@ -370,6 +393,16 @@ class VoiceForegroundService : Service() {
         }
         val lower = t.lowercase().trimEnd('.', '!', '?')
         return lower in setOf("you", "thank you", "thanks", "hmm", "uh", "um", "bye", "wow", "oh", "is")
+    }
+
+    private fun computeQuickRms(frame: ShortArray, count: Int): Double {
+        if (count <= 0) return 0.0
+        var sumSq = 0.0
+        for (i in 0 until count) {
+            val s = frame[i].toDouble()
+            sumSq += s * s
+        }
+        return kotlin.math.sqrt(sumSq / count.toDouble())
     }
 
     private fun stopCapture() {

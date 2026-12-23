@@ -52,6 +52,14 @@ object ModelImporter {
                 )
             }
 
+            ModelPaths.isVadFileName(cleanName) -> {
+                copySingleFile(
+                    inputStream,
+                    File(ModelPaths.vadDir(filesDir), cleanName),
+                    labelPrefix = "vad/"
+                )
+            }
+
             lower.endsWith(".onnx") ||
                 lower in KOKORO_EXACT_FILES ||
                 (lower.startsWith("lexicon") && lower.endsWith(".txt")) -> {

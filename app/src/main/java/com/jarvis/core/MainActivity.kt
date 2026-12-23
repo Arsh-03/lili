@@ -288,6 +288,10 @@ private fun DiagnosticsScreen(
     var whisperLabel by remember { mutableStateOf(whisperEngine.activeModelLabel()) }
     var useWhisper by remember { mutableStateOf(initialUseWhisper) }
     var whisperMode by remember { mutableStateOf(whisperEngine.mode) }
+    var sileroPresent by remember { mutableStateOf(VoiceForegroundService.sileroVadEngine?.isModelPresent() == true) }
+    var quickAliasOpen by remember { mutableStateOf(false) }
+    var quickAliasTarget by remember { mutableStateOf("") }
+    var quickAliasNote by remember { mutableStateOf("") }
     var ttsNote by remember { mutableStateOf("") }
     var importNote by remember { mutableStateOf("") }
     var testCommand by remember { mutableStateOf("") }
@@ -305,6 +309,8 @@ private fun DiagnosticsScreen(
         ttsMissing = ttsMissingProvider()
         whisperStatus = whisperEngine.checkAvailability().name
         whisperLabel = whisperEngine.activeModelLabel()
+        VoiceForegroundService.sileroVadEngine?.onModelImported()
+        sileroPresent = VoiceForegroundService.sileroVadEngine?.isModelPresent() == true
     }
 
     Column(
@@ -380,9 +386,41 @@ private fun DiagnosticsScreen(
                 Text("Voice Ears (16 kHz PCM + VAD)", fontWeight = FontWeight.SemiBold)
                 Text("Running: ${voiceState.isRunning} (${voiceState.status})")
                 Text("Active STT: ${voiceState.activeEngine} | RMS: ${formatOne(voiceState.lastRms)}")
-                Text("DSP: ${voiceState.dspStatus} | Mode: ${if (voiceState.wakeRequired) "Wake \"Lili\"" else "Direct (no wake)"}")
+                Text(
+                    "VAD: ${voiceState.vadMode} (${if (sileroPresent) "silero ready" else "import silero_vad.onnx"}) | DSP: ${voiceState.dspStatus}"
+                )
+                Text("Mode: ${if (voiceState.wakeRequired) "Wake \"Lili\"" else "Direct (no wake)"}")
                 if (voiceState.lastTranscript.isNotEmpty()) {
                     Text("Last Transcript: ${voiceState.lastTranscript}")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = {
+                            quickAliasOpen = !quickAliasOpen
+                            quickAliasNote = ""
+                        }) { Text(if (quickAliasOpen) "Close Fix" else "Fix last heard") }
+                    }
+                    if (quickAliasOpen) {
+                        OutlinedTextField(
+                            value = quickAliasTarget,
+                            onValueChange = { quickAliasTarget = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("What did you actually mean? (e.g. turn on flashlight)") },
+                            singleLine = true
+                        )
+                        Button(onClick = {
+                            val heard = voiceState.lastTranscript.trim()
+                            val intended = quickAliasTarget.trim()
+                            if (heard.isNotEmpty() && intended.isNotEmpty()) {
+                                dialectNormalizer.learnAlias(heard, intended)
+                                savedAliases = dialectNormalizer.listAliases()
+                                quickAliasNote = "Saved: \"$heard\" -> \"$intended\""
+                                quickAliasTarget = ""
+                                quickAliasOpen = false
+                            }
+                        }) { Text("Save Alias") }
+                    }
+                    if (quickAliasNote.isNotEmpty()) {
+                        Text(quickAliasNote, style = MaterialTheme.typography.bodySmall)
+                    }
                 }
                 if (
                     voiceState.lastNormalizedTranscript.isNotEmpty() &&

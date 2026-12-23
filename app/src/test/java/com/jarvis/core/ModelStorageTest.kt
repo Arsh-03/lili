@@ -65,6 +65,13 @@ class ModelStorageTest {
         assertTrue(res3.ok)
         assertTrue(File(ModelPaths.kokoroDir(filesDir), "voices.bin").isFile)
 
+        val resVad = ModelImporter.importFromStream(
+            filesDir, "silero_vad.onnx", ByteArrayInputStream(byteArrayOf(8, 9))
+        )
+        assertTrue(resVad.ok)
+        assertTrue(resVad.message.contains("vad/"))
+        assertEquals("silero_vad.onnx", ModelPaths.resolveVadModelFile(ModelPaths.vadDir(filesDir))?.name)
+
         val skipped = ModelImporter.importFromStream(
             filesDir, "notes.pdf", ByteArrayInputStream(byteArrayOf(7))
         )

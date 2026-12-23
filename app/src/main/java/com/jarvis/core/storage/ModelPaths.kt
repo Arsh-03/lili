@@ -60,14 +60,18 @@ object ModelPaths {
     const val MODELS_SUBDIR = "models"
     const val KOKORO_SUBDIR = "kokoro"
     const val WHISPER_SUBDIR = "whisper"
+    const val VAD_SUBDIR = "vad"
     const val FALLBACK_SUBDIR = "fallback"
     const val DEFAULT_FALLBACK_FILENAME = "qwen3.5-2b-int4.cact"
+    const val DEFAULT_SILERO_VAD_FILENAME = "silero_vad.onnx"
 
     fun modelsDir(filesDir: File): File = File(filesDir, MODELS_SUBDIR)
 
     fun kokoroDir(filesDir: File): File = File(modelsDir(filesDir), KOKORO_SUBDIR)
 
     fun whisperDir(filesDir: File): File = File(modelsDir(filesDir), WHISPER_SUBDIR)
+
+    fun vadDir(filesDir: File): File = File(modelsDir(filesDir), VAD_SUBDIR)
 
     fun fallbackDir(filesDir: File): File = File(modelsDir(filesDir), FALLBACK_SUBDIR)
 
@@ -78,6 +82,7 @@ object ModelPaths {
         val root = modelsDir(filesDir).apply { mkdirs() }
         kokoroDir(filesDir).mkdirs()
         whisperDir(filesDir).mkdirs()
+        vadDir(filesDir).mkdirs()
         fallbackDir(filesDir).mkdirs()
         return root
     }
@@ -131,6 +136,18 @@ object ModelPaths {
         val lower = fileName.trim().lowercase()
         if (!lower.endsWith(".cact")) return false
         return lower.contains("qwen") || lower.contains("gemma") || lower.contains("fallback")
+    }
+
+    fun resolveVadModelFile(vadDir: File): File? {
+        val preferred = File(vadDir, DEFAULT_SILERO_VAD_FILENAME)
+        if (preferred.isFile && preferred.length() > 0L) return preferred
+        return vadDir.listFiles()
+            ?.firstOrNull { it.isFile && it.length() > 0L && it.name.lowercase().endsWith(".onnx") }
+    }
+
+    fun isVadFileName(fileName: String): Boolean {
+        val lower = fileName.trim().lowercase()
+        return lower.endsWith(".onnx") && (lower.contains("silero") || lower.contains("vad"))
     }
 
     fun isWhisperLooseFileName(fileName: String): Boolean {
