@@ -56,7 +56,7 @@ class DictateActivity : ComponentActivity() {
 
         val app = JarvisApp.instance
         setContent {
-            MaterialTheme {
+            com.jarvis.core.ui.theme.LiliTheme {
                 var input by remember { mutableStateOf(intent?.getStringExtra(EXTRA_INITIAL_TEXT).orEmpty()) }
                 var busy by remember { mutableStateOf(false) }
                 var result by remember { mutableStateOf<DictationResult?>(null) }
@@ -74,7 +74,7 @@ class DictateActivity : ComponentActivity() {
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0x88000000))
+                        .background(Color(0xAA05080F))
                         .imePadding()
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
@@ -83,7 +83,14 @@ class DictateActivity : ComponentActivity() {
                     contentAlignment = Alignment.Center
                 ) {
                     Card(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(22.dp),
+                        colors = androidx.compose.material3.CardDefaults.cardColors(
+                            containerColor = com.jarvis.core.ui.theme.LiliColors.Surface
+                        ),
+                        border = androidx.compose.foundation.BorderStroke(
+                            1.dp,
+                            com.jarvis.core.ui.theme.LiliColors.BorderBright
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp)

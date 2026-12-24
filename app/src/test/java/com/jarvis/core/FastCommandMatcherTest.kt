@@ -181,4 +181,14 @@ class FastCommandMatcherTest {
             assertNull("Expected null for '$phrase'", FastCommandMatcher.match(phrase))
         }
     }
+
+    @Test
+    fun matchesLockScreenCommands() {
+        val phrases = listOf("lock phone", "lock screen", "phone lock kar", "screen band kar")
+        for (phrase in phrases) {
+            val call = FastCommandMatcher.match(phrase)
+            assertEquals("Expected global_action for '$phrase'", ToolRegistry.GLOBAL_ACTION, call?.name)
+            assertEquals("""{"action":"lock_screen"}""", call?.argumentsJson)
+        }
+    }
 }

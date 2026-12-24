@@ -1,6 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.JarvisCore" parent="android:Theme.Material.NoActionBar" />
+    <style name="Theme.JarvisCore" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#FF0A0E17</item>
+        <item name="android:statusBarColor">#FF0A0E17</item>
+        <item name="android:navigationBarColor">#FF0F1623</item>
+        <item name="android:windowLightStatusBar">false</item>
+    </style>
     <style name="Theme.JarvisDialog" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowIsTranslucent">true</item>
         <item name="android:windowBackground">@android:color/transparent</item>

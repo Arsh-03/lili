@@ -132,14 +132,14 @@ object ToolRegistry {
   },
   {
     "name": "global_action",
-    "description": "Perform Android global navigation: home, back, recents, app_drawer, notifications, or quick_settings.",
-    "triggers": ["\\b(go\\s+home|go\\s+back|recents|switch\\s+app|app\\s+drawer|notifications|quick\\s+settings)\\b"],
+    "description": "Perform Android global navigation: home, back, recents, app_drawer, notifications, quick_settings, or lock_screen.",
+    "triggers": ["\\b(go\\s+home|go\\s+back|recents|switch\\s+app|app\\s+drawer|notifications|quick\\s+settings|lock\\s+screen|lock\\s+phone)\\b"],
     "parameters": {
       "type": "object",
       "properties": {
         "action": {
           "type": "string",
-          "enum": ["home", "back", "recents", "app_drawer", "notifications", "quick_settings"],
+          "enum": ["home", "back", "recents", "app_drawer", "notifications", "quick_settings", "lock_screen"],
           "description": "global Android action to perform"
         }
       },

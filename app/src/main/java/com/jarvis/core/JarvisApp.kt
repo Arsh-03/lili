@@ -95,6 +95,9 @@ class JarvisApp : Application() {
     lateinit var onlineMcpClient: com.jarvis.core.online.OnlineMcpClient
         private set
 
+    lateinit var appLockStore: com.jarvis.core.security.AppLockStore
+        private set
+
     /** Hooks overridden by Feature 26 Vault stores; fallback persists safely in encrypted localStore. */
     @Volatile
     var onSaveDictatedNote: ((String) -> String)? = null
@@ -123,6 +126,7 @@ class JarvisApp : Application() {
 
         val kvBackend = SharedPrefsKeyValueBackend(localStore)
         assistantSettings = com.jarvis.core.storage.AssistantSettingsStore(kvBackend)
+        appLockStore = com.jarvis.core.security.AppLockStore(kvBackend)
         onlineConfig = com.jarvis.core.online.OnlineMcpConfigStore(kvBackend)
         onlineMcpClient = com.jarvis.core.online.OnlineMcpClient(onlineConfig)
         inboxStore = com.jarvis.core.notifications.NotificationInboxStore(kvBackend)

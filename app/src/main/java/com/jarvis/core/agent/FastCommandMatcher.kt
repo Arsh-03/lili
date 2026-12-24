@@ -95,6 +95,10 @@ object FastCommandMatcher {
             "quick settings", "open quick settings" ->
                 return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"quick_settings"}""")
 
+            "lock phone", "lock screen", "lock my phone", "lock device", "screen lock",
+            "phone lock", "phone lock kar", "phone lock karo", "screen band kar" ->
+                return ToolCall(ToolRegistry.GLOBAL_ACTION, """{"action":"lock_screen"}""")
+
             "open shorts", "go to shorts", "go to shorts page", "take me to shorts", "shorts" ->
                 return ToolCall(ToolRegistry.CLICK_LABEL, """{"label":"Shorts"}""")
 

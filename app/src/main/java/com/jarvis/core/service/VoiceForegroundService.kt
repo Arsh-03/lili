@@ -80,6 +80,10 @@ class VoiceForegroundService : Service() {
         private val _state = MutableStateFlow(VoiceServiceState())
         val state: StateFlow<VoiceServiceState> = _state.asStateFlow()
 
+        /** Lightweight high-rate RMS flow (~8–10 Hz) consumed ONLY by the Home waveform visualizer. */
+        private val _liveRms = MutableStateFlow(0.0)
+        val liveRms: StateFlow<Double> = _liveRms.asStateFlow()
+
         /** Wired by Phase 4 ConfidenceRouter to handle real transcribed text. */
         @Volatile
         var onTranscript: ((String) -> Unit)? = null
@@ -366,6 +370,9 @@ class VoiceForegroundService : Service() {
                     val readCount = recorder.read(frame, 0, frame.size)
                     if (readCount <= 0) continue
 
+                    val frameRms = computeQuickRms(frame, readCount)
+                    _liveRms.value = if (ttsSpeaking && !focusActive) 0.0 else frameRms
+
                     // Handle completed Focus Mode recording immediately (zero hangover wait).
                     val focusClipToRun = consumePendingFocusClip()
                     if (focusClipToRun != null) {
@@ -381,9 +388,8 @@ class VoiceForegroundService : Service() {
                     if (focusActive) {
                         if (nowMs - lastRmsUiUpdateMs >= 450L) {
                             lastRmsUiUpdateMs = nowMs
-                            val rmsFocus = computeQuickRms(frame, readCount)
                             _state.value = _state.value.copy(
-                                lastRms = rmsFocus,
+                                lastRms = frameRms,
                                 focusRecording = true,
                                 status = "FOCUS_RECORDING"
                             )
@@ -422,7 +428,7 @@ class VoiceForegroundService : Service() {
                         if (nowMs - lastRmsUiUpdateMs >= 450L) {
                             lastRmsUiUpdateMs = nowMs
                             _state.value = _state.value.copy(
-                                lastRms = computeQuickRms(frame, readCount),
+                                lastRms = frameRms,
                                 vadMode = "SILERO"
                             )
                         }
@@ -447,6 +453,7 @@ class VoiceForegroundService : Service() {
                     }
                 }
             } finally {
+                _liveRms.value = 0.0
                 sileroVadEngine?.reset()
                 try { ns?.release() } catch (_: Throwable) {}
                 try { agc?.release() } catch (_: Throwable) {}

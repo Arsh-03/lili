@@ -159,7 +159,7 @@ class ToolExecutor(
         private val VALID_SETTINGS = setOf("wifi", "bluetooth", "flashlight", "dnd")
         private val VALID_STATES = setOf("on", "off")
         private val VALID_GLOBAL_ACTIONS = setOf(
-            "home", "back", "recents", "app_drawer", "notifications", "quick_settings"
+            "home", "back", "recents", "app_drawer", "notifications", "quick_settings", "lock_screen"
         )
     }
 }
