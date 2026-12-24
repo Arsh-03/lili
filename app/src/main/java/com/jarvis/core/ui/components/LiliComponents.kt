@@ -330,6 +330,56 @@ fun LiliPinLockOverlay(
 }
 
 @Composable
+fun LiliChipButton(
+    text: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    activeColor: Color = LiliColors.Accent
+) {
+    val shape = RoundedCornerShape(10.dp)
+    Box(
+        modifier = modifier
+            .height(38.dp)
+            .clip(shape)
+            .background(
+                when {
+                    !enabled -> LiliColors.SurfaceElevated.copy(alpha = 0.5f)
+                    selected -> activeColor.copy(alpha = 0.18f)
+                    else -> LiliColors.SurfaceElevated
+                }
+            )
+            .border(
+                width = 1.dp,
+                color = when {
+                    !enabled -> LiliColors.Border.copy(alpha = 0.5f)
+                    selected -> activeColor
+                    else -> LiliColors.Border
+                },
+                shape = shape
+            )
+            .clickable(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = text,
+            fontSize = 12.sp,
+            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = when {
+                !enabled -> LiliColors.TextMuted
+                selected -> activeColor
+                else -> LiliColors.TextPrimary
+            },
+            maxLines = 1,
+            softWrap = false,
+            textAlign = TextAlign.Center
+        )
+    }
+}
+
+@Composable
 fun LiliPrimaryButton(
     text: String,
     onClick: () -> Unit,

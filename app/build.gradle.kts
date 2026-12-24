@@ -122,8 +122,9 @@ dependencies {
     implementation(fileTree(mapOf("dir" to "libs", "include" to listOf("*.jar", "*.aar"))))
 
     // Offline on-device Deep Brain LLM runtime (Gemma 4 E2B .litertlm).
-    // 0.18.0 uses Java 21 bytecode (major 65) + Kotlin 2.4.0 + zero permissions in AAR manifest.
-    implementation("com.google.ai.edge.litertlm:litertlm-android:0.18.0")
+    // 0.19.1 adds the format 1.9.0 external TFLiteWeights loader required by current Gemma 4 E2B
+    // while keeping Java 21 bytecode (major 65) + Kotlin 2.4.0 + zero permissions in AAR manifest.
+    implementation("com.google.ai.edge.litertlm:litertlm-android:0.19.1")
 
     // ZERO networking libraries allowed (no okhttp, retrofit, ktor).
     testImplementation(libs.junit)

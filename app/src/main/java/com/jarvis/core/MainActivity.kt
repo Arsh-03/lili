@@ -86,6 +86,7 @@ import com.jarvis.core.storage.PersonaPreset
 import com.jarvis.core.storage.SetupBackupManager
 import com.jarvis.core.ui.AppHealthHelper
 import com.jarvis.core.ui.components.LiliCard
+import com.jarvis.core.ui.components.LiliChipButton
 import com.jarvis.core.ui.components.LiliNavIcon
 import com.jarvis.core.ui.components.LiliPinLockOverlay
 import com.jarvis.core.ui.components.LiliPrimaryButton
@@ -961,12 +962,14 @@ private fun InboxAndVaultTabContent(app: JarvisApp) {
             }
         }
         Text("VIP Reminders (${vipCfg.timeoutMinutes} min):", style = MaterialTheme.typography.labelMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             for (mins in VipConfig.ALLOWED_TIMEOUTS) {
-                OutlinedButton(
+                LiliChipButton(
+                    text = "${mins}m",
+                    selected = vipCfg.timeoutMinutes == mins,
                     onClick = { inboxStore.setVipTimeout(mins) },
                     modifier = Modifier.weight(1f)
-                ) { Text(if (vipCfg.timeoutMinutes == mins) "${mins}m ✓" else "${mins}m") }
+                )
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1004,16 +1007,10 @@ private fun InboxAndVaultTabContent(app: JarvisApp) {
             Text("Local MCP Vault", style = MaterialTheme.typography.titleMedium)
             StatusPill(text = "${app.localMcpRegistry.tools.size} tools", color = LiliColors.Accent)
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { vaultTab = 0 }, modifier = Modifier.weight(1f)) {
-                Text(if (vaultTab == 0) "Tasks ✓" else "Tasks")
-            }
-            OutlinedButton(onClick = { vaultTab = 1 }, modifier = Modifier.weight(1f)) {
-                Text(if (vaultTab == 1) "Notes ✓" else "Notes")
-            }
-            OutlinedButton(onClick = { vaultTab = 2 }, modifier = Modifier.weight(1f)) {
-                Text(if (vaultTab == 2) "Memory ✓" else "Memory")
-            }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LiliChipButton("Tasks", vaultTab == 0, { vaultTab = 0 }, Modifier.weight(1f))
+            LiliChipButton("Notes", vaultTab == 1, { vaultTab = 1 }, Modifier.weight(1f))
+            LiliChipButton("Memory", vaultTab == 2, { vaultTab = 2 }, Modifier.weight(1f))
         }
         when (vaultTab) {
             0 -> {
@@ -1209,12 +1206,25 @@ private fun ChatAndOnlineTabContent(
                 }
             ) { Text("Clean Heard") }
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { speakReplies = !speakReplies }, modifier = Modifier.weight(1f)) {
-                Text(if (speakReplies) "Speak ✓" else "Muted")
-            }
-            OutlinedButton(onClick = { deepBrain.clearChatHistory() }, modifier = Modifier.weight(1f)) { Text("Clear") }
-            OutlinedButton(onClick = { app.agentScope.launch { deepBrain.unloadAsync() } }, modifier = Modifier.weight(1f)) { Text("Unload") }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LiliChipButton(
+                text = if (speakReplies) "Speak" else "Muted",
+                selected = speakReplies,
+                onClick = { speakReplies = !speakReplies },
+                modifier = Modifier.weight(1f)
+            )
+            LiliChipButton(
+                text = "Clear",
+                selected = false,
+                onClick = { deepBrain.clearChatHistory() },
+                modifier = Modifier.weight(1f)
+            )
+            LiliChipButton(
+                text = "Unload",
+                selected = false,
+                onClick = { app.agentScope.launch { deepBrain.unloadAsync() } },
+                modifier = Modifier.weight(1f)
+            )
         }
         if (cleanedIntent.isNotEmpty() || cleanedAnswer.isNotEmpty()) {
             Column(
@@ -1500,11 +1510,14 @@ private fun ImportAndVisionTabContent(
             StatusPill("Gemma 4 E2B", if (brainState.isModelPresent) LiliColors.Emerald else LiliColors.Amber)
         }
         Text("Whisper: $whisperStatus ($whisperLabel) • Tiers: $whisperTierSummary", style = MaterialTheme.typography.bodySmall)
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (tierPolicy in WhisperTierPolicy.entries) {
-                OutlinedButton(onClick = { onPolicyChange(tierPolicy) }, modifier = Modifier.weight(1f)) {
-                    Text(if (whisperPolicy == tierPolicy) "${tierPolicy.label} ✓" else tierPolicy.label)
-                }
+                LiliChipButton(
+                    text = tierPolicy.label,
+                    selected = whisperPolicy == tierPolicy,
+                    onClick = { onPolicyChange(tierPolicy) },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
         if (ttsMissing.isNotEmpty() && ttsStatus == TtsAvailability.MISSING_KOKORO_MODEL_FILES.name) {
@@ -1710,17 +1723,27 @@ private fun SettingsTabContent(
     val prefStore = app.assistantSettings
     val prefs by prefStore.settings.collectAsState()
     var customPromptDraft by remember(prefs.customPersonaPrompt) { mutableStateOf(prefs.customPersonaPrompt) }
+    var voiceTestNote by remember { mutableStateOf("") }
     LiliCard {
-        Text("Persona & Voice (Kokoro TTS)", style = MaterialTheme.typography.titleMedium)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+            Text("Persona & Voice (Kokoro TTS)", style = MaterialTheme.typography.titleMedium)
+            StatusPill(
+                text = app.ttsEngine.checkAvailability().name.replace("MISSING_", "NO ").take(12),
+                color = if (app.ttsEngine.checkAvailability() == TtsAvailability.READY) LiliColors.Emerald else LiliColors.Amber
+            )
+        }
         Text(
             "${prefs.personaPreset.label} • sid=${prefs.kokoroSpeakerId} • ${String.format(Locale.US, "%.1fx", prefs.kokoroSpeed)}",
             style = MaterialTheme.typography.bodySmall
         )
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (preset in PersonaPreset.entries) {
-                OutlinedButton(onClick = { prefStore.setPersonaPreset(preset) }, modifier = Modifier.weight(1f)) {
-                    Text(if (prefs.personaPreset == preset) "${preset.label} ✓" else preset.label)
-                }
+                LiliChipButton(
+                    text = preset.label,
+                    selected = prefs.personaPreset == preset,
+                    onClick = { prefStore.setPersonaPreset(preset) },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
         OutlinedTextField(
@@ -1731,37 +1754,97 @@ private fun SettingsTabContent(
             modifier = Modifier.fillMaxWidth()
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { prefStore.setCustomPersonaPrompt(customPromptDraft) }) { Text("Save Persona") }
+            LiliChipButton(
+                text = "Save Persona",
+                selected = false,
+                onClick = {
+                    prefStore.setCustomPersonaPrompt(customPromptDraft)
+                    voiceTestNote = "Persona saved."
+                },
+                modifier = Modifier.weight(1f)
+            )
             if (prefs.customPersonaPrompt.isNotEmpty()) {
-                OutlinedButton(onClick = { customPromptDraft = ""; prefStore.setCustomPersonaPrompt("") }) { Text("Reset") }
+                LiliChipButton(
+                    text = "Reset",
+                    selected = false,
+                    onClick = {
+                        customPromptDraft = ""
+                        prefStore.setCustomPersonaPrompt("")
+                        voiceTestNote = "Persona reset to preset."
+                    }
+                )
             }
         }
         Text("Voice ID (0–53):", style = MaterialTheme.typography.labelMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            OutlinedButton(onClick = { prefStore.setKokoroSpeakerId(prefs.kokoroSpeakerId - 1) }) { Text("-") }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+            LiliChipButton(
+                text = "-",
+                selected = false,
+                onClick = { prefStore.setKokoroSpeakerId(prefs.kokoroSpeakerId - 1) },
+                modifier = Modifier.weight(0.9f)
+            )
             for (sid in AssistantSettings.SPEAKER_PRESETS) {
-                OutlinedButton(onClick = { prefStore.setKokoroSpeakerId(sid) }) {
-                    Text(if (prefs.kokoroSpeakerId == sid) "$sid✓" else "$sid")
-                }
+                LiliChipButton(
+                    text = "$sid",
+                    selected = prefs.kokoroSpeakerId == sid,
+                    onClick = { prefStore.setKokoroSpeakerId(sid) },
+                    modifier = Modifier.weight(1f)
+                )
             }
-            OutlinedButton(onClick = { prefStore.setKokoroSpeakerId(prefs.kokoroSpeakerId + 1) }) { Text("+") }
+            LiliChipButton(
+                text = "+",
+                selected = false,
+                onClick = { prefStore.setKokoroSpeakerId(prefs.kokoroSpeakerId + 1) },
+                modifier = Modifier.weight(0.9f)
+            )
         }
         Text("Speed:", style = MaterialTheme.typography.labelMedium)
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            for (spd in AssistantSettings.SPEED_PRESETS) {
-                OutlinedButton(onClick = { prefStore.setKokoroSpeed(spd) }, modifier = Modifier.weight(1f)) {
-                    val lbl = String.format(Locale.US, "%.1f", spd)
-                    Text(if (abs(prefs.kokoroSpeed - spd) < 0.04f) "${lbl}✓" else lbl)
+        val speedRows = AssistantSettings.SPEED_PRESETS.chunked(3)
+        speedRows.forEach { speedRow ->
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (spd in speedRow) {
+                    val lbl = "${String.format(Locale.US, "%.1f", spd)}x"
+                    LiliChipButton(
+                        text = lbl,
+                        selected = abs(prefs.kokoroSpeed - spd) < 0.04f,
+                        onClick = { prefStore.setKokoroSpeed(spd) },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
             }
         }
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             LiliPrimaryButton(
                 text = "Test Voice",
-                onClick = { app.agentScope.launch { app.ttsEngine.speak("Hey, this is Lili with your selected voice and speed.") } },
+                onClick = {
+                    voiceTestNote = "Synthesizing sid=${prefs.kokoroSpeakerId} at ${String.format(Locale.US, "%.1fx", prefs.kokoroSpeed)}..."
+                    app.agentScope.launch {
+                        val ok = app.ttsEngine.speak("Hey, this is Lili with your selected voice and speed.")
+                        val msg = if (ok) {
+                            "Played sid=${prefs.kokoroSpeakerId} at ${String.format(Locale.US, "%.1fx", prefs.kokoroSpeed)}."
+                        } else {
+                            app.ttsEngine.lastError
+                                ?: "Kokoro unavailable (${app.ttsEngine.checkAvailability().name}). Import Kokoro files in Import tab."
+                        }
+                        voiceTestNote = msg
+                    }
+                },
                 modifier = Modifier.weight(1f)
             )
-            OutlinedButton(onClick = { app.ttsEngine.stop() }, modifier = Modifier.weight(1f)) { Text("Stop") }
+            OutlinedButton(
+                onClick = {
+                    app.ttsEngine.stop()
+                    voiceTestNote = "Stopped."
+                },
+                modifier = Modifier.weight(1f)
+            ) { Text("Stop", maxLines = 1) }
+        }
+        if (voiceTestNote.isNotEmpty()) {
+            Text(
+                voiceTestNote,
+                color = if (voiceTestNote.startsWith("Played") || voiceTestNote.startsWith("Persona") || voiceTestNote == "Stopped.") LiliColors.Emerald else LiliColors.Amber,
+                fontSize = 12.sp
+            )
         }
     }
 
@@ -1769,25 +1852,23 @@ private fun SettingsTabContent(
     LiliCard {
         Text("Voice Ears & Speech", style = MaterialTheme.typography.titleMedium)
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { VoiceForegroundService.setWakeRequired(true) }, modifier = Modifier.weight(1f)) {
-                Text(if (voiceState.wakeRequired) "Wake \"Lili\" ✓" else "Wake \"Lili\"")
-            }
-            OutlinedButton(onClick = { VoiceForegroundService.setWakeRequired(false) }, modifier = Modifier.weight(1f)) {
-                Text(if (!voiceState.wakeRequired) "Direct ✓" else "Direct")
-            }
+            LiliChipButton("Wake \"Lili\"", voiceState.wakeRequired, { VoiceForegroundService.setWakeRequired(true) }, Modifier.weight(1f))
+            LiliChipButton("Direct", !voiceState.wakeRequired, { VoiceForegroundService.setWakeRequired(false) }, Modifier.weight(1f))
         }
-        OutlinedButton(
+        LiliChipButton(
+            text = if (voiceState.pocketLazyMode) "Pocket / Lazy Mode: ON" else "Pocket / Lazy Mode: OFF",
+            selected = voiceState.pocketLazyMode,
             onClick = {
                 val next = !voiceState.pocketLazyMode
                 app.assistantSettings.setPocketLazyMode(next)
                 VoiceForegroundService.setPocketLazyMode(next)
             },
             modifier = Modifier.fillMaxWidth()
-        ) {
-            Text(if (voiceState.pocketLazyMode) "Pocket / Lazy Mode: ON ✓" else "Pocket / Lazy Mode: OFF")
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(
+        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LiliChipButton(
+                text = "DSP Clean",
+                selected = !voiceState.dspBoostEnabled,
                 onClick = {
                     VoiceForegroundService.setDspBoost(false)
                     if (voiceState.isRunning) {
@@ -1797,8 +1878,10 @@ private fun SettingsTabContent(
                     }
                 },
                 modifier = Modifier.weight(1f)
-            ) { Text(if (!voiceState.dspBoostEnabled) "DSP Clean ✓" else "DSP Clean") }
-            OutlinedButton(
+            )
+            LiliChipButton(
+                text = "DSP Boost",
+                selected = voiceState.dspBoostEnabled,
                 onClick = {
                     VoiceForegroundService.setDspBoost(true)
                     if (voiceState.isRunning) {
@@ -1808,24 +1891,16 @@ private fun SettingsTabContent(
                     }
                 },
                 modifier = Modifier.weight(1f)
-            ) { Text(if (voiceState.dspBoostEnabled) "DSP Boost ✓" else "DSP Boost") }
+            )
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = { onSetUseWhisper(true) }, modifier = Modifier.weight(1f)) {
-                Text(if (useWhisper) "Whisper ✓" else "Whisper")
-            }
-            OutlinedButton(onClick = { onSetUseWhisper(false) }, modifier = Modifier.weight(1f)) {
-                Text(if (!useWhisper) "Whistle ✓" else "Whistle")
-            }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LiliChipButton("Whisper", useWhisper, { onSetUseWhisper(true) }, Modifier.weight(1f))
+            LiliChipButton("Whistle", !useWhisper, { onSetUseWhisper(false) }, Modifier.weight(1f))
         }
-        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            OutlinedButton(onClick = { onSetWhisperMode(WhisperMode.ENGLISH) }, modifier = Modifier.weight(1f)) {
-                Text(if (whisperMode == WhisperMode.ENGLISH) "EN ✓" else "EN")
-            }
-            OutlinedButton(onClick = { onSetWhisperMode(WhisperMode.AUTO_TRANSLATE) }, modifier = Modifier.weight(1f)) {
-                Text(if (whisperMode == WhisperMode.AUTO_TRANSLATE) "Auto→EN ✓" else "Auto→EN")
-            }
-            OutlinedButton(onClick = onUnloadWhisper, modifier = Modifier.weight(1f)) { Text("Unload") }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LiliChipButton("EN", whisperMode == WhisperMode.ENGLISH, { onSetWhisperMode(WhisperMode.ENGLISH) }, Modifier.weight(1f))
+            LiliChipButton("Auto→EN", whisperMode == WhisperMode.AUTO_TRANSLATE, { onSetWhisperMode(WhisperMode.AUTO_TRANSLATE) }, Modifier.weight(1f))
+            LiliChipButton("Unload", false, onUnloadWhisper, Modifier.weight(1f))
         }
     }
 
