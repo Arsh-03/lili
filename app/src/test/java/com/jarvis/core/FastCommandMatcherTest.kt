@@ -188,7 +188,7 @@ class FastCommandMatcherTest {
         for (phrase in phrases) {
             val call = FastCommandMatcher.match(phrase)
             assertEquals("Expected global_action for '$phrase'", ToolRegistry.GLOBAL_ACTION, call?.name)
-            assertEquals("""{"action":"lock_screen"}""", call?.argumentsJson)
+            assertEquals("""{"action":"lock_screen"}""", call?.argsJson)
         }
     }
 }
