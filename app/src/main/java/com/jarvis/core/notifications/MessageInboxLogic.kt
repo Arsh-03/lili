@@ -121,6 +121,24 @@ object MessageInboxLogic {
         }
 
         return when {
+            hasAny("urgent", "emergency", "help", "madad", "paise", "pay") -> listOf(
+                "Saw this — I'll check right away and call you.",
+                "Give me 2 minutes, looking into it now.",
+                "Tell me what happened, I'll help right away."
+            )
+
+            hasAny("sick", "fever", "tabiyat", "unwell", "headache", "tired", "thak") -> listOf(
+                "Take care! Get some proper rest.",
+                "Oh no, hope you feel better soon. Let me know if you need anything.",
+                "Dhyan rakho apna, rest karo!"
+            )
+
+            hasAny("sorry", "maaf", "late", "delay") -> listOf(
+                "No worries at all!",
+                "It's totally fine, take your time.",
+                "Koi baat nahi, relax!"
+            )
+
             hasAny("where are you", "where r u", "kahan", "kidhar", "location", "where you") -> listOf(
                 "I'm on my way, will reach shortly!",
                 "Just left — reaching in about 10–15 mins.",
@@ -167,24 +185,6 @@ object MessageInboxLogic {
                 "Sounds fun! I'll confirm in a bit.",
                 "I'm in — what's the timing?",
                 "Let me check and get back to you soon!"
-            )
-
-            hasAny("sorry", "maaf", "late", "delay") -> listOf(
-                "No worries at all!",
-                "It's totally fine, take your time.",
-                "Koi baat nahi, relax!"
-            )
-
-            hasAny("sick", "fever", "tabiyat", "unwell", "headache", "tired", "thak") -> listOf(
-                "Take care! Get some proper rest.",
-                "Oh no, hope you feel better soon. Let me know if you need anything.",
-                "Dhyan rakho apna, rest karo!"
-            )
-
-            hasAny("urgent", "emergency", "help", "madad", "paise", "pay") -> listOf(
-                "Saw this — I'll check right away and call you.",
-                "Give me 2 minutes, looking into it now.",
-                "Tell me what happened, I'll help right away."
             )
 
             hasAny("thank", "shukriya", "dhanyawad", "thx", "ty") -> listOf(
