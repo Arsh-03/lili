@@ -1744,7 +1744,7 @@ private fun SettingsTabContent(
             LiliChipButton(
                 text = "Open Accessibility Settings",
                 selected = false,
-                onClick = { AppHealthHelper.openSettingsFor(ctx, HealthTarget.ACCESSIBILITY) },
+                onClick = { AppHealthHelper.openSettingsFor(ctx, com.jarvis.core.ui.HealthTarget.ACCESSIBILITY) },
                 modifier = Modifier.fillMaxWidth()
             )
         }
