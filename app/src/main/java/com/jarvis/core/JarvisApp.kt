@@ -53,6 +53,12 @@ class JarvisApp : Application() {
     lateinit var sileroVadEngine: com.jarvis.core.audio.SileroVadEngine
         private set
 
+    lateinit var gtcrnDenoiser: com.jarvis.core.audio.GtcrnDenoiserEngine
+        private set
+
+    lateinit var focusAudioManager: com.jarvis.core.audio.FocusAudioManager
+        private set
+
     lateinit var speakerVerifier: com.jarvis.core.audio.SpeakerVerifierEngine
         private set
 
@@ -191,6 +197,8 @@ class JarvisApp : Application() {
             }
         )
         sileroVadEngine = com.jarvis.core.audio.SileroVadEngine(ModelPaths.vadDir(filesDir))
+        gtcrnDenoiser = com.jarvis.core.audio.GtcrnDenoiserEngine(ModelPaths.denoiserDir(filesDir))
+        focusAudioManager = com.jarvis.core.audio.FocusAudioManager(this)
         voiceprintStore = com.jarvis.core.audio.VoiceprintStore(kvBackend)
         speakerVerifier = com.jarvis.core.audio.SpeakerVerifierEngine(
             speakerDir = ModelPaths.speakerDir(filesDir),
@@ -311,12 +319,17 @@ class JarvisApp : Application() {
 
         VoiceForegroundService.dialectNormalizer = dialectNormalizer
         VoiceForegroundService.sileroVadEngine = sileroVadEngine
+        VoiceForegroundService.gtcrnDenoiser = gtcrnDenoiser
+        VoiceForegroundService.focusAudioManager = focusAudioManager
         VoiceForegroundService.speakerVerifier = speakerVerifier
         VoiceForegroundService.isConfirmationPending = {
             agentController.state.value.pendingPrompt != null
         }
         VoiceForegroundService.setWakeRequired(true)
-        VoiceForegroundService.setPocketLazyMode(assistantSettings.current().pocketLazyMode)
+        val loadedSettings = assistantSettings.current()
+        VoiceForegroundService.setPocketLazyMode(loadedSettings.pocketLazyMode)
+        VoiceForegroundService.setMediaFocusMode(loadedSettings.mediaFocusMode)
+        VoiceForegroundService.setDenoiserEnabled(loadedSettings.denoiserEnabled)
         VoiceForegroundService.onAmbientUtterance = { text, label ->
             if (label == com.jarvis.core.audio.SpeakerLabel.OWNER) {
                 val detected = com.jarvis.core.vault.CommitmentDetector.detect(text)

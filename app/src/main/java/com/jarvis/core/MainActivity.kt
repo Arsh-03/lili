@@ -407,6 +407,7 @@ private fun LiliMainShell(
     var whisperPolicy by remember { mutableStateOf(whisperEngine.policy) }
     var whisperTierSummary by remember { mutableStateOf(whisperEngine.availableTierSummary()) }
     var sileroPresent by remember { mutableStateOf(VoiceForegroundService.sileroVadEngine?.isModelPresent() == true) }
+    var denoiserPresent by remember { mutableStateOf(VoiceForegroundService.gtcrnDenoiser?.isModelPresent() == true) }
     var speakerModelName by remember { mutableStateOf(VoiceForegroundService.speakerVerifier?.activeModelName() ?: "none") }
     var speakerStored by remember { mutableStateOf(VoiceForegroundService.speakerVerifier?.stored()) }
     var speakerNote by remember { mutableStateOf("") }
@@ -426,6 +427,9 @@ private fun LiliMainShell(
         whisperTierSummary = whisperEngine.availableTierSummary()
         VoiceForegroundService.sileroVadEngine?.onModelImported()
         sileroPresent = VoiceForegroundService.sileroVadEngine?.isModelPresent() == true
+        VoiceForegroundService.gtcrnDenoiser?.onModelImported()
+        denoiserPresent = VoiceForegroundService.gtcrnDenoiser?.isModelPresent() == true
+        VoiceForegroundService.refreshDenoiserStatus()
         VoiceForegroundService.speakerVerifier?.onModelImported()
         speakerModelName = VoiceForegroundService.speakerVerifier?.activeModelName() ?: "none"
         speakerStored = VoiceForegroundService.speakerVerifier?.stored()
@@ -625,6 +629,7 @@ private fun LiliMainShell(
                     whisperEngine = whisperEngine,
                     onPolicyChange = { whisperPolicy = it; whisperEngine.policy = it },
                     sileroPresent = sileroPresent,
+                    denoiserPresent = denoiserPresent,
                     speakerModelName = speakerModelName,
                     importNote = importNote,
                     backupNote = backupNote,
@@ -1381,6 +1386,7 @@ private fun ImportAndVisionTabContent(
     whisperEngine: WhisperSttEngine,
     onPolicyChange: (WhisperTierPolicy) -> Unit,
     sileroPresent: Boolean,
+    denoiserPresent: Boolean,
     speakerModelName: String,
     importNote: String,
     backupNote: String,
@@ -1505,6 +1511,7 @@ private fun ImportAndVisionTabContent(
             StatusPill("Mirage", if (initResult.mirageLoaded || initResult.mirageFilePresent) LiliColors.Emerald else LiliColors.TextMuted)
             StatusPill("Whisper", if (whisperStatus == SttAvailability.READY.name) LiliColors.Emerald else LiliColors.Amber)
             StatusPill("Silero VAD", if (sileroPresent) LiliColors.Emerald else LiliColors.TextMuted)
+            StatusPill("Denoiser", if (denoiserPresent) LiliColors.Emerald else LiliColors.TextMuted)
             StatusPill("WeSpeaker", if (speakerModelName != "none") LiliColors.Emerald else LiliColors.TextMuted)
             StatusPill("Kokoro TTS", if (ttsStatus == TtsAvailability.READY.name) LiliColors.Emerald else LiliColors.Amber)
             StatusPill("Gemma 4 E2B", if (brainState.isModelPresent) LiliColors.Emerald else LiliColors.Amber)
@@ -1717,6 +1724,30 @@ private fun SettingsTabContent(
             }
         }
         OutlinedButton(onClick = onRequestPermissions, modifier = Modifier.fillMaxWidth()) { Text("Request Mic / Cam / Notif Perms") }
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(LiliColors.SurfaceElevated, RoundedCornerShape(10.dp))
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(
+                "Payment Safety (Google Pay / UPI)",
+                color = LiliColors.Amber,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold
+            )
+            Text(
+                "UPI apps block payments whenever any sideloaded app has Accessibility ON. To pay normally, turn OFF Lili in Accessibility and restart your phone. Voice, Whisper, Gemma Chat, Notification Inbox, Quick-Reply, Dictate, TTS, and Vault all still work without Accessibility.",
+                style = MaterialTheme.typography.labelSmall
+            )
+            LiliChipButton(
+                text = "Open Accessibility Settings",
+                selected = false,
+                onClick = { AppHealthHelper.openSettingsFor(ctx, HealthTarget.ACCESSIBILITY) },
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
     }
 
     // 3. Persona & Kokoro Voice.
@@ -1902,6 +1933,35 @@ private fun SettingsTabContent(
             LiliChipButton("Auto→EN", whisperMode == WhisperMode.AUTO_TRANSLATE, { onSetWhisperMode(WhisperMode.AUTO_TRANSLATE) }, Modifier.weight(1f))
             LiliChipButton("Unload", false, onUnloadWhisper, Modifier.weight(1f))
         }
+        Text("Media in Focus (stops speaker bleed):", style = MaterialTheme.typography.labelMedium)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            for (focusMode in com.jarvis.core.storage.MediaFocusMode.entries) {
+                LiliChipButton(
+                    text = focusMode.label,
+                    selected = prefs.mediaFocusMode == focusMode,
+                    onClick = {
+                        app.assistantSettings.setMediaFocusMode(focusMode)
+                        VoiceForegroundService.setMediaFocusMode(focusMode)
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+        val denoiserModelName = VoiceForegroundService.gtcrnDenoiser?.activeModelName() ?: "none"
+        Text(
+            "GTCRN Denoiser: ${if (denoiserModelName != "none") denoiserModelName else "Not imported (optional ~530 KB)"} • ${voiceState.denoiserStatus}",
+            style = MaterialTheme.typography.labelSmall
+        )
+        LiliChipButton(
+            text = if (prefs.denoiserEnabled) "Neural Denoiser (GTCRN): ON" else "Neural Denoiser (GTCRN): OFF",
+            selected = prefs.denoiserEnabled,
+            onClick = {
+                val next = !prefs.denoiserEnabled
+                app.assistantSettings.setDenoiserEnabled(next)
+                VoiceForegroundService.setDenoiserEnabled(next)
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
     }
 
     // 5. Voiceprint Lock.

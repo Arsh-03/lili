@@ -62,11 +62,13 @@ object ModelPaths {
     const val WHISPER_SUBDIR = "whisper"
     const val VAD_SUBDIR = "vad"
     const val SPEAKER_SUBDIR = "speaker"
+    const val DENOISER_SUBDIR = "denoiser"
     const val FALLBACK_SUBDIR = "fallback"
     const val LITERT_SUBDIR = "litert"
     const val DEFAULT_FALLBACK_FILENAME = "qwen3.5-2b-int4.cact"
     const val DEFAULT_SILERO_VAD_FILENAME = "silero_vad.onnx"
     const val DEFAULT_SPEAKER_FILENAME = "wespeaker_en_voxceleb_resnet34_LM.onnx"
+    const val DEFAULT_DENOISER_FILENAME = "gtcrn_simple.onnx"
 
     fun modelsDir(filesDir: File): File = File(filesDir, MODELS_SUBDIR)
 
@@ -77,6 +79,8 @@ object ModelPaths {
     fun vadDir(filesDir: File): File = File(modelsDir(filesDir), VAD_SUBDIR)
 
     fun speakerDir(filesDir: File): File = File(modelsDir(filesDir), SPEAKER_SUBDIR)
+
+    fun denoiserDir(filesDir: File): File = File(modelsDir(filesDir), DENOISER_SUBDIR)
 
     fun fallbackDir(filesDir: File): File = File(modelsDir(filesDir), FALLBACK_SUBDIR)
 
@@ -91,6 +95,7 @@ object ModelPaths {
         whisperDir(filesDir).mkdirs()
         vadDir(filesDir).mkdirs()
         speakerDir(filesDir).mkdirs()
+        denoiserDir(filesDir).mkdirs()
         fallbackDir(filesDir).mkdirs()
         litertDir(filesDir).mkdirs()
         return root
@@ -235,6 +240,23 @@ object ModelPaths {
             lower.contains("titanet") ||
             lower.contains("campplus") ||
             lower.contains("speaker")
+    }
+
+    fun resolveDenoiserModelFile(denoiserDir: File): File? {
+        val preferred = File(denoiserDir, DEFAULT_DENOISER_FILENAME)
+        if (preferred.isFile && preferred.length() > 0L) return preferred
+        return denoiserDir.listFiles()
+            ?.filter { it.isFile && it.length() > 0L && it.name.lowercase().endsWith(".onnx") }
+            ?.sortedByDescending { it.lastModified() }
+            ?.firstOrNull()
+    }
+
+    fun isDenoiserFileName(fileName: String): Boolean {
+        val lower = fileName.trim().lowercase()
+        if (!lower.endsWith(".onnx")) return false
+        return lower.contains("gtcrn") ||
+            lower.contains("denois") ||
+            lower.contains("dpdfnet")
     }
 
     fun isWhisperLooseFileName(fileName: String): Boolean {

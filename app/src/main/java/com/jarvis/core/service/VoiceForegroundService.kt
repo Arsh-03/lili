@@ -53,6 +53,8 @@ data class VoiceServiceState(
     val speakerEnrollRemaining: Int = 0,
     val ttsSpeaking: Boolean = false,
     val pocketLazyMode: Boolean = false,
+    val mediaFocusMode: String = "PAUSE",
+    val denoiserStatus: String = "OFF",
     val lastRms: Double = 0.0,
     val lastTranscript: String = "",
     val lastNormalizedTranscript: String = "",
@@ -144,6 +146,7 @@ class VoiceForegroundService : Service() {
         private val focusLock = Any()
         private var focusBuffer = ShortArray(FOCUS_MAX_SAMPLES)
         private var focusLength = 0
+        private var focusTrimRemaining = 0
 
         @Volatile
         private var focusActive: Boolean = false
@@ -151,21 +154,74 @@ class VoiceForegroundService : Service() {
         @Volatile
         private var pendingFocusDispatch: Boolean = false
 
+        /** Optional AudioFocus manager to pause/duck media apps during Focus Mode recording. */
+        @Volatile
+        var focusAudioManager: com.jarvis.core.audio.FocusAudioManager? = null
+
+        @Volatile
+        var mediaFocusMode: com.jarvis.core.storage.MediaFocusMode =
+            com.jarvis.core.storage.MediaFocusMode.PAUSE
+            private set
+
+        fun setMediaFocusMode(mode: com.jarvis.core.storage.MediaFocusMode) {
+            mediaFocusMode = mode
+            _state.value = _state.value.copy(mediaFocusMode = mode.name)
+        }
+
+        /** Optional offline GTCRN neural speech denoiser applied before Whisper/Whistle. */
+        @Volatile
+        var gtcrnDenoiser: com.jarvis.core.audio.GtcrnDenoiserEngine? = null
+
+        @Volatile
+        var denoiserEnabled: Boolean = true
+            private set
+
+        fun setDenoiserEnabled(enabled: Boolean) {
+            denoiserEnabled = enabled
+            refreshDenoiserStatus()
+        }
+
+        fun refreshDenoiserStatus() {
+            val engine = gtcrnDenoiser
+            val status = when {
+                !denoiserEnabled -> "OFF"
+                engine == null || !engine.isModelPresent() -> "NO_MODEL"
+                engine.isReady() -> "READY"
+                else -> "STANDBY"
+            }
+            _state.value = _state.value.copy(denoiserStatus = status)
+        }
+
         fun beginFocusCapture() {
+            val mode = mediaFocusMode
+            // Request transient AudioFocus BEFORE opening the focus clip so media apps pause/duck.
+            focusAudioManager?.acquire(mode)
+            val trim = com.jarvis.core.audio.FocusTailTrimmer.tailTrimSamples(SAMPLE_RATE, mode)
             synchronized(focusLock) {
                 focusLength = 0
+                focusTrimRemaining = trim
                 pendingFocusDispatch = false
                 focusActive = true
             }
-            _state.value = _state.value.copy(focusRecording = true, status = "FOCUS_RECORDING")
+            _state.value = _state.value.copy(
+                focusRecording = true,
+                status = "FOCUS_RECORDING",
+                mediaFocusMode = mode.name
+            )
         }
 
         fun endFocusCaptureAndDispatch() {
             synchronized(focusLock) {
-                if (!focusActive) return
+                if (!focusActive) {
+                    focusAudioManager?.release()
+                    return
+                }
                 focusActive = false
+                focusTrimRemaining = 0
                 pendingFocusDispatch = true
             }
+            // Abandon AudioFocus immediately so background music/YouTube resumes cleanly.
+            focusAudioManager?.release()
             _state.value = _state.value.copy(focusRecording = false, status = "LISTENING")
         }
 
@@ -470,24 +526,36 @@ class VoiceForegroundService : Service() {
     }
 
     private fun appendFocusFrame(frame: ShortArray, count: Int): ShortArray? {
+        var autoFlushed: ShortArray? = null
         synchronized(focusLock) {
             if (!focusActive) return null
-            val remaining = FOCUS_MAX_SAMPLES - focusLength
-            val toCopy = count.coerceAtMost(remaining)
-            if (toCopy > 0) {
-                System.arraycopy(frame, 0, focusBuffer, focusLength, toCopy)
-                focusLength += toCopy
+            var offset = 0
+            if (focusTrimRemaining > 0) {
+                val skip = count.coerceAtMost(focusTrimRemaining)
+                focusTrimRemaining -= skip
+                offset += skip
             }
-            return if (focusLength >= FOCUS_MAX_SAMPLES) {
+            val usable = count - offset
+            if (usable > 0) {
+                val remaining = FOCUS_MAX_SAMPLES - focusLength
+                val toCopy = usable.coerceAtMost(remaining)
+                if (toCopy > 0) {
+                    System.arraycopy(frame, offset, focusBuffer, focusLength, toCopy)
+                    focusLength += toCopy
+                }
+            }
+            if (focusLength >= FOCUS_MAX_SAMPLES) {
                 focusActive = false
+                focusTrimRemaining = 0
                 pendingFocusDispatch = false
-                val out = focusBuffer.copyOf(focusLength)
+                autoFlushed = focusBuffer.copyOf(focusLength)
                 focusLength = 0
-                out
-            } else {
-                null
             }
         }
+        if (autoFlushed != null) {
+            focusAudioManager?.release()
+        }
+        return autoFlushed
     }
 
     private fun consumePendingFocusClip(): ShortArray? {
@@ -507,7 +575,19 @@ class VoiceForegroundService : Service() {
             return
         }
 
-        val customResult = customTranscriber?.invoke(pcmChunk, SAMPLE_RATE)
+        // Run optional GTCRN denoiser on STT audio only; keep raw pcmChunk for speaker embedding accuracy.
+        val sttChunk = if (denoiserEnabled) {
+            val denoiser = gtcrnDenoiser
+            if (denoiser != null && denoiser.isModelPresent()) {
+                denoiser.denoise(pcmChunk, SAMPLE_RATE)
+            } else {
+                pcmChunk
+            }
+        } else {
+            pcmChunk
+        }
+
+        val customResult = customTranscriber?.invoke(sttChunk, SAMPLE_RATE)
         if (customResult != null) {
             val (engineLabel, customText) = customResult
             dispatchRecognizedText(engineLabel, customText, pcmChunk, forceBypassWake)
@@ -522,7 +602,7 @@ class VoiceForegroundService : Service() {
             return
         }
 
-        val raw = NativeBridge.transcribeAudio(pcmChunk, SAMPLE_RATE)
+        val raw = NativeBridge.transcribeAudio(sttChunk, SAMPLE_RATE)
         val json = try {
             JSONObject(raw)
         } catch (_: Throwable) {
@@ -660,8 +740,13 @@ class VoiceForegroundService : Service() {
     private fun stopCapture() {
         captureJob?.cancel()
         captureJob = null
+        synchronized(focusLock) {
+            focusActive = false
+            focusTrimRemaining = 0
+        }
+        focusAudioManager?.release()
         vadChunker.reset()
-        _state.value = _state.value.copy(isRunning = false, status = "STOPPED")
+        _state.value = _state.value.copy(isRunning = false, focusRecording = false, status = "STOPPED")
     }
 
     private fun ensureNotificationChannel() {

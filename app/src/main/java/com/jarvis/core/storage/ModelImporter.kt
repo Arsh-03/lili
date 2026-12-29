@@ -78,6 +78,14 @@ object ModelImporter {
                 )
             }
 
+            ModelPaths.isDenoiserFileName(cleanName) -> {
+                copySingleFile(
+                    inputStream,
+                    File(ModelPaths.denoiserDir(filesDir), cleanName),
+                    labelPrefix = "denoiser/"
+                )
+            }
+
             lower.endsWith(".onnx") ||
                 lower in KOKORO_EXACT_FILES ||
                 (lower.startsWith("lexicon") && lower.endsWith(".txt")) -> {

@@ -35,6 +35,18 @@ enum class PersonaPreset(
     }
 }
 
+enum class MediaFocusMode(val label: String) {
+    PAUSE("Pause"),
+    DUCK("Duck"),
+    OFF("Off");
+
+    companion object {
+        fun fromName(name: String?): MediaFocusMode {
+            return entries.firstOrNull { it.name.equals(name?.trim(), ignoreCase = true) } ?: PAUSE
+        }
+    }
+}
+
 data class AssistantSettings(
     val kokoroSpeakerId: Int = DEFAULT_SPEAKER_ID,
     val kokoroSpeed: Float = DEFAULT_SPEED,
@@ -42,7 +54,9 @@ data class AssistantSettings(
     val customPersonaPrompt: String = "",
     val bubbleX: Int = UNSET_POS,
     val bubbleY: Int = UNSET_POS,
-    val pocketLazyMode: Boolean = false
+    val pocketLazyMode: Boolean = false,
+    val mediaFocusMode: MediaFocusMode = MediaFocusMode.PAUSE,
+    val denoiserEnabled: Boolean = true
 ) {
     fun effectivePersonaPrompt(): String {
         val custom = customPersonaPrompt.trim()
@@ -129,6 +143,16 @@ class AssistantSettingsStore(
         return updateState(_settings.value.copy(pocketLazyMode = enabled))
     }
 
+    fun setMediaFocusMode(mode: MediaFocusMode): AssistantSettings {
+        backend.putString(KEY_MEDIA_FOCUS_MODE, mode.name)
+        return updateState(_settings.value.copy(mediaFocusMode = mode))
+    }
+
+    fun setDenoiserEnabled(enabled: Boolean): AssistantSettings {
+        backend.putString(KEY_DENOISER_ENABLED, if (enabled) "true" else "false")
+        return updateState(_settings.value.copy(denoiserEnabled = enabled))
+    }
+
     fun reload(): AssistantSettings = updateState(loadFromBackend())
 
     private fun updateState(next: AssistantSettings): AssistantSettings {
@@ -147,6 +171,8 @@ class AssistantSettingsStore(
         val bx = map[KEY_BUBBLE_X]?.toIntOrNull() ?: AssistantSettings.UNSET_POS
         val by = map[KEY_BUBBLE_Y]?.toIntOrNull() ?: AssistantSettings.UNSET_POS
         val pocket = map[KEY_POCKET_LAZY] == "true"
+        val mediaFocus = MediaFocusMode.fromName(map[KEY_MEDIA_FOCUS_MODE])
+        val denoiserOn = map[KEY_DENOISER_ENABLED]?.let { it != "false" } ?: true
         return AssistantSettings(
             kokoroSpeakerId = sid,
             kokoroSpeed = speed,
@@ -154,7 +180,9 @@ class AssistantSettingsStore(
             customPersonaPrompt = custom,
             bubbleX = bx,
             bubbleY = by,
-            pocketLazyMode = pocket
+            pocketLazyMode = pocket,
+            mediaFocusMode = mediaFocus,
+            denoiserEnabled = denoiserOn
         )
     }
 
@@ -166,5 +194,7 @@ class AssistantSettingsStore(
         private const val KEY_BUBBLE_X = "pref::bubble_x"
         private const val KEY_BUBBLE_Y = "pref::bubble_y"
         private const val KEY_POCKET_LAZY = "pref::pocket_lazy_mode"
+        private const val KEY_MEDIA_FOCUS_MODE = "pref::media_focus_mode"
+        private const val KEY_DENOISER_ENABLED = "pref::denoiser_enabled"
     }
 }
