@@ -886,17 +886,19 @@ private fun InboxAndVaultTabContent(app: JarvisApp) {
     var notifTick by remember { mutableIntStateOf(0) }
     val notifGranted = remember(notifTick) { LiliNotificationListenerService.isPermissionGranted(inboxCtx) }
     var vipInput by remember { mutableStateOf("") }
+    var autoMsgDraft by remember(vipCfg.autoReplyMessage) { mutableStateOf(vipCfg.autoReplyMessage) }
+    var aiDraftNote by remember { mutableStateOf("") }
 
     LiliCard {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
             Text("Smart Notification Inbox", style = MaterialTheme.typography.titleMedium)
             StatusPill(
-                text = if (notifGranted) "${drafts.size} drafts" else "Access Off",
+                text = if (notifGranted) "${drafts.size} pending" else "Access Off",
                 color = if (notifGranted) LiliColors.Emerald else LiliColors.Amber
             )
         }
         Text(
-            "Reads WhatsApp, Telegram, Signal, SMS & Instagram locally (skips banks, UPI & OTPs).",
+            "Reads WhatsApp, Telegram, Signal, SMS & Instagram locally (auto-dismisses when opened; skips banks, UPI & OTPs).",
             style = MaterialTheme.typography.bodySmall
         )
         if (!notifGranted) {
@@ -911,8 +913,17 @@ private fun InboxAndVaultTabContent(app: JarvisApp) {
         if (inboxNote.isNotEmpty()) {
             Text(inboxNote, color = LiliColors.Emerald, fontSize = 12.sp)
         }
-        drafts.take(5).forEach { d ->
+        if (aiDraftNote.isNotEmpty()) {
+            Text(aiDraftNote, color = LiliColors.Accent, fontSize = 11.sp)
+        }
+        if (drafts.size > 10) {
+            Text("Showing newest 10 of ${drafts.size} pending replies.", style = MaterialTheme.typography.labelSmall)
+        }
+        drafts.take(10).forEach { d ->
             var editedReply by remember(d.id, d.draftReply) { mutableStateOf(d.draftReply) }
+            val chipOptions = remember(d.id, d.suggestions, d.draftReply) {
+                d.suggestions.ifEmpty { listOf(d.draftReply) }.take(3)
+            }
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -921,24 +932,49 @@ private fun InboxAndVaultTabContent(app: JarvisApp) {
                     .padding(10.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    "${if (d.isVip) "★ VIP • " else ""}${d.sender} (${d.appLabel})",
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (d.isVip) LiliColors.Amber else LiliColors.TextPrimary,
-                    fontSize = 13.sp
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "${if (d.isVip) "★ VIP • " else ""}${d.sender} (${d.appLabel})",
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (d.isVip) LiliColors.Amber else LiliColors.TextPrimary,
+                        fontSize = 13.sp,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatusPill(
+                        text = d.draftSource,
+                        color = if (d.draftSource.contains("Gemma")) LiliColors.Emerald else LiliColors.Accent
+                    )
+                }
                 Text("\"${d.incomingText}\"", style = MaterialTheme.typography.bodySmall)
+                if (chipOptions.size > 1) {
+                    Text("Suggestions (tap to pick):", style = MaterialTheme.typography.labelSmall)
+                    chipOptions.forEach { option ->
+                        LiliChipButton(
+                            text = if (option.length > 52) option.take(50) + "…" else option,
+                            selected = editedReply == option,
+                            onClick = {
+                                editedReply = option
+                                inboxStore.updateDraftText(d.id, option)
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
                 OutlinedTextField(
                     value = editedReply,
                     onValueChange = {
                         editedReply = it
                         inboxStore.updateDraftText(d.id, it)
                     },
-                    label = { Text("Draft reply") },
-                    singleLine = true,
+                    label = { Text("Reply text") },
+                    maxLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     LiliPrimaryButton(
                         text = "Send",
                         enabled = d.canDirectReply,
@@ -952,7 +988,36 @@ private fun InboxAndVaultTabContent(app: JarvisApp) {
                         },
                         modifier = Modifier.weight(1f)
                     )
-                    OutlinedButton(
+                    if (app.liteRtEngine.hasModel()) {
+                        LiliChipButton(
+                            text = "AI Draft",
+                            selected = false,
+                            onClick = {
+                                if (!app.liteRtEngine.state.value.isLoaded) {
+                                    aiDraftNote = "Load Gemma 4 E2B in Chat tab first for AI-contextual replies."
+                                } else {
+                                    aiDraftNote = "Drafting reply for ${d.sender}..."
+                                    app.agentScope.launch {
+                                        val ai = app.liteRtEngine.draftReplyIfLoaded(d.sender, d.incomingText)
+                                        if (!ai.isNullOrBlank()) {
+                                            val updated = inboxStore.updateDraftWithAi(d.id, ai)
+                                            if (updated != null) {
+                                                ReplyNotificationHelper.showDraftNotification(inboxCtx, updated, silent = true)
+                                                com.jarvis.core.widget.QuickReplyWidgetProvider.updateAllWidgets(inboxCtx)
+                                            }
+                                            aiDraftNote = "AI reply ready for ${d.sender}."
+                                        } else {
+                                            aiDraftNote = "AI draft unavailable right now."
+                                        }
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    LiliChipButton(
+                        text = "Dismiss",
+                        selected = false,
                         onClick = {
                             inboxCtx.sendBroadcast(
                                 Intent(inboxCtx, DraftActionReceiver::class.java).apply {
@@ -961,22 +1026,59 @@ private fun InboxAndVaultTabContent(app: JarvisApp) {
                                 }
                             )
                         },
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Deny") }
+                        modifier = Modifier.weight(0.9f)
+                    )
                 }
             }
         }
-        Text("VIP Reminders (${vipCfg.timeoutMinutes} min):", style = MaterialTheme.typography.labelMedium)
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+
+        val timeoutLabel = if (vipCfg.timeoutMinutes >= 60 && vipCfg.timeoutMinutes % 60 == 0) {
+            "${vipCfg.timeoutMinutes / 60}h"
+        } else {
+            "${vipCfg.timeoutMinutes}m"
+        }
+        Text("VIP Timeout ($timeoutLabel):", style = MaterialTheme.typography.labelMedium)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             for (mins in VipConfig.ALLOWED_TIMEOUTS) {
+                val chipLbl = if (mins >= 60 && mins % 60 == 0) "${mins / 60}h" else "${mins}m"
                 LiliChipButton(
-                    text = "${mins}m",
+                    text = chipLbl,
                     selected = vipCfg.timeoutMinutes == mins,
                     onClick = { inboxStore.setVipTimeout(mins) },
                     modifier = Modifier.weight(1f)
                 )
             }
         }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LiliChipButton(
+                text = if (vipCfg.instantAutoReply) "Instant Auto: ON" else "Instant Auto: OFF",
+                selected = vipCfg.instantAutoReply,
+                onClick = { inboxStore.setInstantAutoReply(!vipCfg.instantAutoReply) },
+                modifier = Modifier.weight(1f)
+            )
+            LiliChipButton(
+                text = if (vipCfg.timeoutAutoSend) "Auto @ $timeoutLabel: ON" else "Auto @ $timeoutLabel: OFF",
+                selected = vipCfg.timeoutAutoSend,
+                onClick = { inboxStore.setTimeoutAutoSend(!vipCfg.timeoutAutoSend) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+        OutlinedTextField(
+            value = autoMsgDraft,
+            onValueChange = { autoMsgDraft = it },
+            label = { Text("VIP auto-reply message") },
+            maxLines = 2,
+            modifier = Modifier.fillMaxWidth()
+        )
+        LiliChipButton(
+            text = "Save Auto-Reply Message",
+            selected = false,
+            onClick = {
+                inboxStore.setAutoReplyMessage(autoMsgDraft)
+                inboxStore.setNote("Saved VIP auto-reply trigger message.")
+            },
+            modifier = Modifier.fillMaxWidth()
+        )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
             OutlinedTextField(
                 value = vipInput,
@@ -991,9 +1093,23 @@ private fun InboxAndVaultTabContent(app: JarvisApp) {
             )
         }
         vipCfg.contacts.forEach { name ->
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                Text("★ $name", style = MaterialTheme.typography.bodySmall)
-                OutlinedButton(onClick = { inboxStore.removeVip(name) }) { Text("Del") }
+            val autoOn = vipCfg.isAutoReplyVip(name)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("★ $name", style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                LiliChipButton(
+                    text = if (autoOn) "Auto: ON" else "Auto: OFF",
+                    selected = autoOn,
+                    onClick = { inboxStore.toggleVipAutoReply(name) }
+                )
+                LiliChipButton(
+                    text = "Del",
+                    selected = false,
+                    onClick = { inboxStore.removeVip(name) }
+                )
             }
         }
     }

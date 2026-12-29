@@ -8,8 +8,8 @@ import com.jarvis.core.notifications.ReplyHandleRegistry
 import com.jarvis.core.widget.QuickReplyWidgetProvider
 
 /**
- * Handles Send / Deny / Later buttons from Quick-Reply notifications and the
- * Home-Screen widget, plus AlarmManager VIP unreplied reminders.
+ * Handles Send / Dismiss / Snooze buttons from Quick-Reply notifications and the
+ * Home-Screen widget, plus AlarmManager VIP unreplied reminders & delayed auto-send triggers.
  */
 class DraftActionReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent?) {
@@ -17,9 +17,7 @@ class DraftActionReceiver : BroadcastReceiver() {
         val draftId = intent.getStringExtra(ReplyNotificationHelper.EXTRA_DRAFT_ID).orEmpty()
         if (draftId.isEmpty()) return
 
-        val app = (context.applicationContext as? JarvisApp) ?: run {
-            return
-        }
+        val app = (context.applicationContext as? JarvisApp) ?: return
         val store = app.inboxStore
 
         when (action) {
@@ -65,27 +63,64 @@ class DraftActionReceiver : BroadcastReceiver() {
                     sender = sender.ifEmpty { "Contact" },
                     appLabel = appLabel.ifEmpty { "Chat" },
                     preview = preview,
-                    delayMinutes = 15
+                    delayMinutes = 15,
+                    autoSend = false,
+                    autoReplyMsg = ""
                 )
                 store.setNote("Reminder set for $sender in 15 min.")
             }
 
             ReplyNotificationHelper.ACTION_VIP_REMINDER -> {
-                val sender = intent.getStringExtra(ReplyNotificationHelper.EXTRA_SENDER).orEmpty()
-                val preview = intent.getStringExtra(ReplyNotificationHelper.EXTRA_PREVIEW).orEmpty()
-                val appLabel = intent.getStringExtra(ReplyNotificationHelper.EXTRA_APP_LABEL).orEmpty()
+                val draft = store.getDraft(draftId) ?: return
+                val sender = intent.getStringExtra(ReplyNotificationHelper.EXTRA_SENDER)
+                    .orEmpty().ifEmpty { draft.sender }
+                val preview = intent.getStringExtra(ReplyNotificationHelper.EXTRA_PREVIEW)
+                    .orEmpty().ifEmpty { draft.incomingText }
+                val appLabel = intent.getStringExtra(ReplyNotificationHelper.EXTRA_APP_LABEL)
+                    .orEmpty().ifEmpty { draft.appLabel }
                 val elapsed = intent.getIntExtra(ReplyNotificationHelper.EXTRA_TIMEOUT_MIN, 30)
-                // Only remind if draft hasn't already been approved/denied/handled.
-                if (store.getDraft(draftId) != null) {
+                val autoSend = intent.getBooleanExtra(ReplyNotificationHelper.EXTRA_AUTO_SEND, false)
+                val autoMsg = intent.getStringExtra(ReplyNotificationHelper.EXTRA_AUTO_REPLY_MSG).orEmpty()
+
+                if (autoSend) {
+                    val replyText = autoMsg.ifBlank { draft.draftReply }
+                    val sent = ReplyHandleRegistry.sendReply(context, draftId, replyText)
+                    if (sent) {
+                        ReplyNotificationHelper.dismissDraftNotification(context, draftId)
+                        ReplyNotificationHelper.dismissVipNotification(context, draftId)
+                        store.removeDraft(draftId, "Auto-replied to $sender after ${elapsed}m: \"$replyText\"")
+                        QuickReplyWidgetProvider.updateAllWidgets(context)
+                        ReplyNotificationHelper.showAutoReplySentNotification(
+                            context = context,
+                            draftId = draftId,
+                            sender = sender,
+                            appLabel = appLabel,
+                            sentText = replyText,
+                            reason = "Unreplied ${elapsed}m VIP auto-reply"
+                        )
+                        return
+                    }
+                    // Reply handle expired before timeout fired — post loud reminder to user.
                     ReplyNotificationHelper.showVipReminder(
                         context = context,
                         draftId = draftId,
-                        sender = sender.ifEmpty { "VIP" },
-                        appLabel = appLabel.ifEmpty { "Chat" },
+                        sender = sender,
+                        appLabel = appLabel,
                         preview = preview,
-                        elapsedMinutes = elapsed
+                        elapsedMinutes = elapsed,
+                        extraNote = "Auto-reply handle expired — please open $appLabel to reply."
                     )
+                    return
                 }
+
+                ReplyNotificationHelper.showVipReminder(
+                    context = context,
+                    draftId = draftId,
+                    sender = sender,
+                    appLabel = appLabel,
+                    preview = preview,
+                    elapsedMinutes = elapsed
+                )
             }
 
             ReplyNotificationHelper.ACTION_VIP_DONE -> {
@@ -107,7 +142,9 @@ class DraftActionReceiver : BroadcastReceiver() {
                     sender = sender.ifEmpty { "VIP" },
                     appLabel = appLabel.ifEmpty { "Chat" },
                     preview = preview,
-                    delayMinutes = 15
+                    delayMinutes = 15,
+                    autoSend = false,
+                    autoReplyMsg = ""
                 )
             }
         }

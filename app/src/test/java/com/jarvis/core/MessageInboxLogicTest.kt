@@ -3,6 +3,7 @@ package com.jarvis.core
 import com.jarvis.core.notifications.MessageInboxLogic
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,5 +42,28 @@ class MessageInboxLogicTest {
         assertTrue(
             MessageInboxLogic.draftOfflineTemplateReply("Rahul", "Hey").contains("Hey")
         )
+    }
+
+    @Test
+    fun producesDistinctContextAwareSuggestionsForEnglishAndHinglish() {
+        val food = MessageInboxLogic.draftOfflineSuggestions("Mumma", "Khana kha liya kya?")
+        val file = MessageInboxLogic.draftOfflineSuggestions("Mars", "Please send the PDF notes")
+        val time = MessageInboxLogic.draftOfflineSuggestions("Bro", "Kitne baje aa raha hai?")
+        val sick = MessageInboxLogic.draftOfflineSuggestions("Riya", "I have fever today")
+        val reach = MessageInboxLogic.draftOfflineSuggestions("Dad", "Pahunch gaye kya?")
+
+        assertEquals(3, food.size)
+        assertEquals(3, file.size)
+        assertEquals(3, time.size)
+        assertEquals(3, sick.size)
+        assertEquals(3, reach.size)
+
+        assertNotEquals(food.first(), file.first())
+        assertNotEquals(file.first(), time.first())
+        assertNotEquals(time.first(), sick.first())
+        assertTrue(food.first().contains("eat", ignoreCase = true))
+        assertTrue(file.first().contains("send", ignoreCase = true))
+        assertTrue(sick.first().contains("care", ignoreCase = true) || sick.first().contains("rest", ignoreCase = true))
+        assertTrue(reach.first().contains("reach", ignoreCase = true))
     }
 }

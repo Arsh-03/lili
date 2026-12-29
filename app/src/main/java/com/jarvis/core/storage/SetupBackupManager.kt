@@ -148,7 +148,19 @@ object SetupBackupManager {
         if (vipObj != null && inboxStore != null) {
             val list = (vipObj["contacts"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
             val timeout = (vipObj["timeout_minutes"] as? Number)?.toInt() ?: 30
-            inboxStore.replaceVipConfig(list, timeout)
+            val autoList = (vipObj["auto_reply_contacts"] as? List<*>)?.mapNotNull { it as? String }.orEmpty()
+            val instantAuto = (vipObj["instant_auto_reply"] as? Boolean) ?: false
+            val timeoutAuto = (vipObj["timeout_auto_send"] as? Boolean) ?: false
+            val autoMsg = (vipObj["auto_reply_message"] as? String)
+                ?: com.jarvis.core.notifications.VipConfig.DEFAULT_AUTO_REPLY_MESSAGE
+            inboxStore.replaceVipConfig(
+                contacts = list,
+                timeoutMinutes = timeout,
+                autoReplyContacts = autoList,
+                instantAutoReply = instantAuto,
+                timeoutAutoSend = timeoutAuto,
+                autoReplyMessage = autoMsg
+            )
             vipRestored = true
         }
 

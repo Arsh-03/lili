@@ -13,10 +13,13 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.jarvis.core.MainActivity
 import com.jarvis.core.notifications.InboxDraft
+import kotlin.math.abs
 
 /**
- * Manages heads-up Quick-Reply approval notifications and VIP unreplied reminder alarms.
- * Strictly offline and uses inexact doze-safe AlarmManager (no exact-alarm special permission needed).
+ * Manages heads-up Quick-Reply approval notifications (unique ID per chat thread so
+ * 5-6 concurrent messages produce 5-6 distinct notifications), VIP unreplied reminder
+ * alarms (with optional auto-send trigger), and auto-reply confirmation notices.
+ * Strictly offline and uses inexact doze-safe AlarmManager (no exact-alarm permission needed).
  */
 object ReplyNotificationHelper {
     const val DRAFT_CHANNEL_ID = "lili_draft_reply_channel"
@@ -34,14 +37,17 @@ object ReplyNotificationHelper {
     const val EXTRA_PREVIEW = "extra_preview"
     const val EXTRA_APP_LABEL = "extra_app_label"
     const val EXTRA_TIMEOUT_MIN = "extra_timeout_min"
+    const val EXTRA_AUTO_SEND = "extra_auto_send"
+    const val EXTRA_AUTO_REPLY_MSG = "extra_auto_reply_msg"
 
-    fun showDraftNotification(context: Context, draft: InboxDraft) {
+    fun showDraftNotification(context: Context, draft: InboxDraft, silent: Boolean = false) {
         if (!hasPostNotificationPermission(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         ensureChannels(manager)
 
         val notifId = draftNotificationId(draft.id)
-        val reqBase = 2000 + (draft.id.hashCode() and 0x0FFF) * 4
+        val slot = stableSlot(draft.id)
+        val reqBase = 200_000 + slot * 4
 
         val openAppIntent = PendingIntent.getActivity(
             context,
@@ -89,24 +95,31 @@ object ReplyNotificationHelper {
         } else {
             "$vipBadge${draft.sender} (${draft.appLabel})"
         }
-        val body = "Heard: \"${draft.incomingText}\"\nDraft: \"${draft.draftReply}\""
+        val body = buildString {
+            append("${draft.sender}: \"${draft.incomingText}\"\n\n")
+            append("Suggested (${draft.draftSource}):\n\"${draft.draftReply}\"")
+            if (draft.suggestions.size > 1) {
+                append("\n\nTap notification to pick from ${draft.suggestions.size} suggestions.")
+            }
+        }
 
         val builder = NotificationCompat.Builder(context, DRAFT_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_dialog_email)
             .setContentTitle(header)
-            .setContentText("Draft: \"${draft.draftReply}\"")
+            .setContentText("Reply: \"${draft.draftReply}\"")
             .setStyle(NotificationCompat.BigTextStyle().bigText(body))
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            .setOnlyAlertOnce(silent)
             .setContentIntent(openAppIntent)
             .setAutoCancel(true)
 
         if (draft.canDirectReply) {
-            builder.addAction(android.R.drawable.ic_menu_send, "Send", sendIntent)
+            builder.addAction(android.R.drawable.ic_menu_send, "Send Reply", sendIntent)
         }
-        builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Deny", denyIntent)
-        builder.addAction(android.R.drawable.ic_menu_recent_history, "Later 15m", laterIntent)
+        builder.addAction(android.R.drawable.ic_menu_close_clear_cancel, "Dismiss", denyIntent)
+        builder.addAction(android.R.drawable.ic_menu_recent_history, "Snooze 15m", laterIntent)
 
         manager.notify(notifId, builder.build())
     }
@@ -116,20 +129,55 @@ object ReplyNotificationHelper {
         manager.cancel(draftNotificationId(draftId))
     }
 
+    fun showAutoReplySentNotification(
+        context: Context,
+        draftId: String,
+        sender: String,
+        appLabel: String,
+        sentText: String,
+        reason: String
+    ) {
+        if (!hasPostNotificationPermission(context)) return
+        val manager = context.getSystemService(NotificationManager::class.java) ?: return
+        ensureChannels(manager)
+
+        val openAppIntent = PendingIntent.getActivity(
+            context,
+            500_000 + stableSlot(draftId),
+            Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+
+        val body = "$reason on $appLabel.\nSent: \"$sentText\""
+        val notif = NotificationCompat.Builder(context, VIP_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.ic_menu_send)
+            .setContentTitle("Auto-replied to $sender")
+            .setContentText("Sent: \"$sentText\"")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setContentIntent(openAppIntent)
+            .setAutoCancel(true)
+            .build()
+
+        manager.notify(autoReplyNotificationId(draftId), notif)
+    }
+
     fun showVipReminder(
         context: Context,
         draftId: String,
         sender: String,
         appLabel: String,
         preview: String,
-        elapsedMinutes: Int
+        elapsedMinutes: Int,
+        extraNote: String = ""
     ) {
         if (!hasPostNotificationPermission(context)) return
         val manager = context.getSystemService(NotificationManager::class.java) ?: return
         ensureChannels(manager)
 
         val notifId = vipNotificationId(draftId)
-        val reqBase = 5000 + (draftId.hashCode() and 0x0FFF) * 3
+        val reqBase = 300_000 + stableSlot(draftId) * 3
 
         val openAppIntent = PendingIntent.getActivity(
             context,
@@ -159,7 +207,10 @@ object ReplyNotificationHelper {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val text = "You haven't replied to $sender on $appLabel (${elapsedMinutes}m ago): \"$preview\""
+        val text = buildString {
+            append("You haven't replied to $sender on $appLabel (${elapsedMinutes}m ago): \"$preview\"")
+            if (extraNote.isNotBlank()) append("\n$extraNote")
+        }
         val notif = NotificationCompat.Builder(context, VIP_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_popup_reminder)
             .setContentTitle("★ VIP Unreplied: $sender")
@@ -187,10 +238,14 @@ object ReplyNotificationHelper {
         sender: String,
         appLabel: String,
         preview: String,
-        delayMinutes: Int
+        delayMinutes: Int,
+        autoSend: Boolean = false,
+        autoReplyMsg: String = ""
     ) {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-        val pi = buildVipAlarmPendingIntent(context, draftId, sender, appLabel, preview, delayMinutes)
+        val pi = buildVipAlarmPendingIntent(
+            context, draftId, sender, appLabel, preview, delayMinutes, autoSend, autoReplyMsg
+        )
         val triggerAt = System.currentTimeMillis() + (delayMinutes.coerceAtLeast(1) * 60_000L)
         try {
             alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi)
@@ -201,7 +256,7 @@ object ReplyNotificationHelper {
 
     fun cancelVipReminder(context: Context, draftId: String) {
         val alarmManager = context.getSystemService(AlarmManager::class.java) ?: return
-        val pi = buildVipAlarmPendingIntent(context, draftId, "", "", "", 15)
+        val pi = buildVipAlarmPendingIntent(context, draftId, "", "", "", 15, false, "")
         alarmManager.cancel(pi)
     }
 
@@ -211,9 +266,11 @@ object ReplyNotificationHelper {
         sender: String,
         appLabel: String,
         preview: String,
-        timeoutMin: Int
+        timeoutMin: Int,
+        autoSend: Boolean,
+        autoReplyMsg: String
     ): PendingIntent {
-        val reqCode = 8000 + (draftId.hashCode() and 0x0FFF)
+        val reqCode = 400_000 + stableSlot(draftId)
         val intent = Intent(context, DraftActionReceiver::class.java).apply {
             action = ACTION_VIP_REMINDER
             putExtra(EXTRA_DRAFT_ID, draftId)
@@ -221,6 +278,8 @@ object ReplyNotificationHelper {
             putExtra(EXTRA_APP_LABEL, appLabel)
             putExtra(EXTRA_PREVIEW, preview)
             putExtra(EXTRA_TIMEOUT_MIN, timeoutMin)
+            putExtra(EXTRA_AUTO_SEND, autoSend)
+            putExtra(EXTRA_AUTO_REPLY_MSG, autoReplyMsg)
         }
         return PendingIntent.getBroadcast(
             context,
@@ -238,8 +297,10 @@ object ReplyNotificationHelper {
         ) == PackageManager.PERMISSION_GRANTED
     }
 
-    private fun draftNotificationId(draftId: String): Int = 2000 + (draftId.hashCode() and 0x07FF)
-    private fun vipNotificationId(draftId: String): Int = 4000 + (draftId.hashCode() and 0x07FF)
+    private fun stableSlot(draftId: String): Int = abs(draftId.hashCode() and 0x7FFFFFFF) % 10_000
+    private fun draftNotificationId(draftId: String): Int = 20_000 + stableSlot(draftId)
+    private fun vipNotificationId(draftId: String): Int = 30_000 + stableSlot(draftId)
+    private fun autoReplyNotificationId(draftId: String): Int = 40_000 + stableSlot(draftId)
 
     private fun ensureChannels(manager: NotificationManager) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
@@ -259,10 +320,10 @@ object ReplyNotificationHelper {
             manager.createNotificationChannel(
                 NotificationChannel(
                     VIP_CHANNEL_ID,
-                    "Lili VIP Reminders",
+                    "Lili VIP Reminders & Auto-Reply",
                     NotificationManager.IMPORTANCE_HIGH
                 ).apply {
-                    description = "Reminders when you haven't replied to a VIP contact."
+                    description = "Reminders and auto-reply confirmations for VIP contacts."
                     enableVibration(true)
                 }
             )
