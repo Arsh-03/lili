@@ -40,6 +40,7 @@ class AppLaunchMatcherTest {
 
         assertEquals("com.google.antigravity", AppLaunchMatcher.findBestMatch("anti gravity", installed)?.packageName)
         assertEquals("com.google.antigravity", AppLaunchMatcher.findBestMatch("auntie gravity", installed)?.packageName)
+        assertEquals("com.google.antigravity", AppLaunchMatcher.findBestMatch("integrity", installed)?.packageName)
         assertEquals("com.whatsapp", AppLaunchMatcher.findBestMatch("whats up", installed)?.packageName)
         assertEquals("com.spotify.music", AppLaunchMatcher.findBestMatch("spot if i", installed)?.packageName)
     }

@@ -65,4 +65,29 @@ object LiteRtPromptHelper {
         }
         return (obj["text"] as? String)?.trim()?.takeIf { it.isNotEmpty() } ?: trimmed
     }
+
+    /**
+     * Detects corrupted multilingual token-salad output (e.g. Cyrillic + CJK + Tamil + Thai +
+     * Arabic + Devanagari mixed together in one short reply). Normal English uses 0 non-Latin
+     * scripts and Hindi/Hinglish uses at most 1 (Devanagari).
+     */
+    fun isLikelyGibberish(text: String): Boolean {
+        if (text.length < 18) return false
+        val scripts = mutableSetOf<String>()
+        for (ch in text) {
+            val code = ch.code
+            when {
+                code in 0x0400..0x04FF -> scripts.add("CYRILLIC")
+                code in 0x0600..0x06FF -> scripts.add("ARABIC")
+                code in 0x0900..0x097F -> scripts.add("DEVANAGARI")
+                code in 0x0B80..0x0BFF -> scripts.add("TAMIL")
+                code in 0x0E00..0x0E7F -> scripts.add("THAI")
+                code in 0x3040..0x30FF -> scripts.add("KANA")
+                code in 0x4E00..0x9FFF -> scripts.add("CJK")
+                code in 0xAC00..0xD7AF -> scripts.add("HANGUL")
+            }
+            if (scripts.size >= 3) return true
+        }
+        return false
+    }
 }

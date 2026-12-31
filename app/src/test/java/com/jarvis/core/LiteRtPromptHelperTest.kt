@@ -33,4 +33,12 @@ class LiteRtPromptHelperTest {
         val ok = LiteRtPromptHelper.formatFallbackReply("""{"ok":true,"text":"Hello from Gemma 4"}""")
         assertEquals("Hello from Gemma 4", ok)
     }
+
+    @Test
+    fun detectsMixedScriptGibberishButAllowsEnglishAndHindi() {
+        assertTrue(LiteRtPromptHelper.isLikelyGibberish("इन跳转Цена2Shaw Chopra 論 『Само misery"))
+        org.junit.Assert.assertFalse(LiteRtPromptHelper.isLikelyGibberish("Hey! How can I help you today?"))
+        org.junit.Assert.assertFalse(LiteRtPromptHelper.isLikelyGibberish("Theek hai yaar, main flashlight on kar deta hoon."))
+        org.junit.Assert.assertFalse(LiteRtPromptHelper.isLikelyGibberish("नमस्ते, मैं लिली हूँ — आज कैसे मदद करूँ?"))
+    }
 }

@@ -124,7 +124,7 @@ object AppLaunchMatcher {
             maxLen >= 7 -> 2
             else -> 1
         }
-        val phonScore = if (distPhon <= maxAllowed && simPhon >= 0.72) {
+        val phonScore = if (distPhon <= maxAllowed && simPhon >= 0.71) {
             (simPhon * 95.0).toInt().coerceIn(0, 93)
         } else {
             0
@@ -134,7 +134,7 @@ object AppLaunchMatcher {
         val distRaw = ContactNameMatcher.levenshtein(qRaw, cRaw)
         val simRaw = 1.0 - (distRaw.toDouble() / rawMaxLen.toDouble())
         val rawAllowed = if (rawMaxLen >= 10) 3 else if (rawMaxLen >= 7) 2 else 1
-        val rawScore = if (distRaw <= rawAllowed && simRaw >= 0.72) {
+        val rawScore = if (distRaw <= rawAllowed && simRaw >= 0.71) {
             (simRaw * 96.0).toInt().coerceIn(0, 95)
         } else {
             0
@@ -152,5 +152,5 @@ object AppLaunchMatcher {
             .replace(NON_ALNUM, " ")
             .trim()
 
-    private const val MIN_FUZZY_SCORE = 72
+    private const val MIN_FUZZY_SCORE = 68
 }
