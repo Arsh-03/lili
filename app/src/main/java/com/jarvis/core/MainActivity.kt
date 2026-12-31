@@ -449,6 +449,7 @@ private fun LiliMainShell(
 
     onRegisterImportCallback { note ->
         importNote = note
+        app.ttsEngine.onModelImported()
         app.agentScope.launch {
             initResult = NativeBridge.initializeModels(modelsDirPath)
         }
@@ -606,6 +607,16 @@ private fun LiliMainShell(
                         val svc = JarvisAccessibilityService.instance
                         if (svc != null) svc.performGlobalNavAction("lock_screen")
                         else onOpenAccessibilitySettings()
+                    },
+                    useWhisper = useWhisper,
+                    onSetUseWhisper = { enabled ->
+                        useWhisper = enabled
+                        onSetUseWhisper(enabled)
+                    },
+                    whisperMode = whisperMode,
+                    onSetWhisperMode = { mode ->
+                        whisperMode = mode
+                        onSetWhisperMode(mode)
                     }
                 )
 
@@ -702,7 +713,11 @@ private fun HomeTabContent(
     onConfirmPending: () -> Unit,
     onCancelPending: () -> Unit,
     onStopSpeech: () -> Unit,
-    onLockPhone: () -> Unit
+    onLockPhone: () -> Unit,
+    useWhisper: Boolean,
+    onSetUseWhisper: (Boolean) -> Unit,
+    whisperMode: WhisperMode,
+    onSetWhisperMode: (WhisperMode) -> Unit
 ) {
     var quickAliasOpen by remember { mutableStateOf(false) }
     var quickAliasTarget by remember { mutableStateOf("") }
@@ -774,50 +789,98 @@ private fun HomeTabContent(
         ) { Text("Lock Phone") }
     }
 
-    // Live transcript + quick correction card.
+    // Voice-first quick tuning strip right on Home.
+    LiliCard {
+        Text("Voice Ears Quick Controls", style = MaterialTheme.typography.labelMedium)
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LiliChipButton("Wake \"Lili\"", voiceState.wakeRequired, { VoiceForegroundService.setWakeRequired(true) }, Modifier.weight(1f))
+            LiliChipButton("Direct", !voiceState.wakeRequired, { VoiceForegroundService.setWakeRequired(false) }, Modifier.weight(1f))
+        }
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            LiliChipButton("Whisper", useWhisper, { onSetUseWhisper(true) }, Modifier.weight(1f))
+            LiliChipButton("Whistle", !useWhisper, { onSetUseWhisper(false) }, Modifier.weight(1f))
+            LiliChipButton("EN", whisperMode == WhisperMode.ENGLISH, { onSetWhisperMode(WhisperMode.ENGLISH) }, Modifier.weight(0.8f))
+            LiliChipButton("Auto→EN", whisperMode == WhisperMode.AUTO_TRANSLATE, { onSetWhisperMode(WhisperMode.AUTO_TRANSLATE) }, Modifier.weight(1f))
+        }
+    }
+
+    // Live transcript + intent understanding trace + Save & Run correction card.
     if (voiceState.lastTranscript.isNotEmpty() || voiceState.lastError != null) {
         LiliCard {
-            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Last Heard", style = MaterialTheme.typography.titleMedium)
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text("Heard → Understood", style = MaterialTheme.typography.titleMedium)
                 StatusPill(text = voiceState.activeEngine, color = LiliColors.Accent)
             }
             if (voiceState.lastTranscript.isNotEmpty()) {
-                Text("\"${voiceState.lastTranscript}\"", style = MaterialTheme.typography.bodyMedium)
+                Text("Heard: \"${voiceState.lastTranscript}\"", style = MaterialTheme.typography.bodyMedium)
             }
             if (voiceState.lastNormalizedTranscript.isNotEmpty() &&
                 voiceState.lastNormalizedTranscript != voiceState.lastTranscript
             ) {
-                Text("→ ${voiceState.lastNormalizedTranscript}", style = MaterialTheme.typography.bodySmall)
+                Text("Normalized: ${voiceState.lastNormalizedTranscript}", style = MaterialTheme.typography.bodySmall, color = LiliColors.Accent)
+            }
+            if (agentState.lastActionResult.isNotEmpty()) {
+                Text("Result: ${agentState.lastActionResult}", style = MaterialTheme.typography.bodySmall, color = LiliColors.Emerald)
             }
             if (voiceState.lastError != null) {
                 Text("Error: ${voiceState.lastError}", color = LiliColors.Coral, fontSize = 12.sp)
             }
             if (voiceState.lastTranscript.isNotEmpty()) {
-                OutlinedButton(onClick = { quickAliasOpen = !quickAliasOpen; quickAliasNote = "" }) {
-                    Text(if (quickAliasOpen) "Close Fix" else "Fix Last Heard")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LiliChipButton(
+                        text = if (quickAliasOpen) "Close Fix" else "Fix & Teach Lili",
+                        selected = quickAliasOpen,
+                        onClick = { quickAliasOpen = !quickAliasOpen; quickAliasNote = "" },
+                        modifier = Modifier.weight(1f)
+                    )
+                    LiliChipButton(
+                        text = "Re-Run",
+                        selected = false,
+                        onClick = { onRunCommand(voiceState.lastTranscript) }
+                    )
                 }
                 if (quickAliasOpen) {
                     OutlinedTextField(
                         value = quickAliasTarget,
                         onValueChange = { quickAliasTarget = it },
-                        label = { Text("What did you actually mean?") },
+                        label = { Text("What did you mean? (e.g. open antigravity)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    LiliPrimaryButton(
-                        text = "Save Alias",
-                        onClick = {
-                            val heard = voiceState.lastTranscript.trim()
-                            val intended = quickAliasTarget.trim()
-                            if (heard.isNotEmpty() && intended.isNotEmpty()) {
-                                dialectNormalizer.learnAlias(heard, intended)
-                                onAliasesUpdated()
-                                quickAliasNote = "Saved: \"$heard\" → \"$intended\""
-                                quickAliasTarget = ""
-                                quickAliasOpen = false
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        LiliPrimaryButton(
+                            text = "Save & Run",
+                            enabled = quickAliasTarget.isNotBlank(),
+                            onClick = {
+                                val heard = voiceState.lastTranscript.trim()
+                                val intended = quickAliasTarget.trim()
+                                if (heard.isNotEmpty() && intended.isNotEmpty()) {
+                                    dialectNormalizer.learnAlias(heard, intended)
+                                    onAliasesUpdated()
+                                    onRunCommand(intended)
+                                    quickAliasNote = "Saved & ran: \"$heard\" → \"$intended\""
+                                    quickAliasTarget = ""
+                                    quickAliasOpen = false
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                        LiliChipButton(
+                            text = "Save Only",
+                            selected = false,
+                            onClick = {
+                                val heard = voiceState.lastTranscript.trim()
+                                val intended = quickAliasTarget.trim()
+                                if (heard.isNotEmpty() && intended.isNotEmpty()) {
+                                    dialectNormalizer.learnAlias(heard, intended)
+                                    onAliasesUpdated()
+                                    quickAliasNote = "Saved: \"$heard\" → \"$intended\""
+                                    quickAliasTarget = ""
+                                    quickAliasOpen = false
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
                 }
                 if (quickAliasNote.isNotEmpty()) {
                     Text(quickAliasNote, color = LiliColors.Emerald, fontSize = 12.sp)
@@ -1242,8 +1305,16 @@ private fun ChatAndOnlineTabContent(
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text("Deep Brain (Gemma 4 E2B)", style = MaterialTheme.typography.titleMedium)
             StatusPill(
-                text = if (brainState.isLoaded) "LOADED" else if (brainState.isModelPresent) "READY" else "NO MODEL",
+                text = when {
+                    brainState.isBusy -> brainState.status
+                    brainState.status == "ERROR" || brainState.status == "LOAD_FAILED" || brainState.status == "BLOCKED_LOW_MEMORY" -> brainState.status.take(12)
+                    brainState.isLoaded -> "LOADED"
+                    brainState.isModelPresent -> "READY"
+                    else -> "NO MODEL"
+                },
                 color = when {
+                    brainState.isBusy -> LiliColors.Amber
+                    brainState.status == "ERROR" || brainState.status == "LOAD_FAILED" || brainState.status == "BLOCKED_LOW_MEMORY" -> LiliColors.Coral
                     brainState.isLoaded -> LiliColors.Emerald
                     brainState.isModelPresent -> LiliColors.Blue
                     else -> LiliColors.Amber
@@ -1294,23 +1365,34 @@ private fun ChatAndOnlineTabContent(
             modifier = Modifier.fillMaxWidth()
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            LiliPrimaryButton(
-                text = if (brainState.isBusy) "Thinking..." else "Ask",
-                enabled = !brainState.isBusy && chatInput.isNotBlank(),
-                onClick = {
-                    val prompt = chatInput.trim()
-                    chatInput = ""
-                    app.agentScope.launch {
-                        val reply = deepBrain.chat(prompt)
-                        if (speakReplies && app.ttsEngine.getAvailability() == TtsAvailability.READY &&
-                            reply.isNotBlank() && !reply.startsWith("Deep Brain error:")
-                        ) {
-                            app.ttsEngine.speak(reply)
+            if (brainState.isBusy) {
+                LiliPrimaryButton(
+                    text = "Stop (${brainState.status})",
+                    containerColor = LiliColors.Coral,
+                    contentColor = Color(0xFF280606),
+                    onClick = { deepBrain.cancelGeneration() },
+                    modifier = Modifier.weight(1f)
+                )
+            } else {
+                LiliPrimaryButton(
+                    text = "Ask",
+                    enabled = chatInput.isNotBlank(),
+                    onClick = {
+                        val prompt = chatInput.trim()
+                        chatInput = ""
+                        app.agentScope.launch {
+                            val reply = deepBrain.chat(prompt)
+                            if (speakReplies && app.ttsEngine.getAvailability() == TtsAvailability.READY &&
+                                reply.isNotBlank() && !reply.startsWith("Deep Brain error:") &&
+                                !reply.startsWith("Error:")
+                            ) {
+                                app.ttsEngine.speak(reply)
+                            }
                         }
-                    }
-                },
-                modifier = Modifier.weight(1f)
-            )
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+            }
             OutlinedButton(
                 enabled = !brainState.isBusy && voiceState.lastTranscript.isNotBlank(),
                 onClick = {

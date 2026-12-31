@@ -19,9 +19,39 @@ enum class TtsAvailability {
 }
 
 /**
- * Offline Kokoro-82M TTS adapter backed by sherpa-onnx v2.0.4 (when AAR is present in app/libs/).
- * Uses app-private `<filesDir>/models/kokoro` so zero external storage permissions are required.
- * Strictly honest about availability and initialization errors — never fakes synthesized audio.
+ * Pure-Kotlin text cleaner for Kokoro phonemizer (strips smart quotes, markdown, and symbols
+ * that can cause sherpa-onnx to emit 0 audio samples).
+ */
+object KokoroTextSanitizer {
+    private val NON_SPEECH_CHARS = Regex("[^\\p{L}\\p{N}\\s.,!?;:'\\-]")
+    private val MULTI_SPACE = Regex("\\s+")
+
+    fun clean(raw: String): String {
+        return raw
+            .replace('\u2019', '\'')
+            .replace('\u2018', '\'')
+            .replace('\u201C', '"')
+            .replace('\u201D', '"')
+            .replace('\u2014', ", ")
+            .replace('\u2013', ", ")
+            .replace('*', ' ')
+            .replace('#', ' ')
+            .replace('_', ' ')
+            .replace(NON_SPEECH_CHARS, " ")
+            .replace(MULTI_SPACE, " ")
+            .trim()
+    }
+}
+
+/**
+ * Offline Kokoro-82M TTS adapter backed by sherpa-onnx v2.0.4.
+ *
+ * Key fixes:
+ * - Uses proper Kotlin setters on `OfflineTtsKokoroModelConfig`.
+ * - Checks `espeak-ng-data/phontab` before passing `dataDir`.
+ * - Automatically clamps `speakerId` to `0 until numSpeakers()`.
+ * - Retries alternate valid configs (`dataDir` only, `dataDir + lang=en-us`, `lexicon + lang=en-us`)
+ *   when `generate()` returns 0 samples, and reports detailed diagnostics if it still fails.
  */
 class KokoroTtsEngine(
     private val context: Context,
@@ -30,6 +60,13 @@ class KokoroTtsEngine(
     private val defaultSpeedProvider: () -> Float = { 1.0f },
     var onSpeakingChanged: ((Boolean) -> Unit)? = null
 ) {
+    private data class KokoroAttempt(
+        val label: String,
+        val useDataDir: Boolean,
+        val useLexicon: Boolean,
+        val lang: String
+    )
+
     private val lock = Any()
     private val trackLock = Any()
 
@@ -38,6 +75,14 @@ class KokoroTtsEngine(
 
     @Volatile
     var lastError: String? = null
+        private set
+
+    @Volatile
+    var reportedNumSpeakers: Int = 0
+        private set
+
+    @Volatile
+    var activeConfigLabel: String = ""
         private set
 
     @Volatile
@@ -61,6 +106,16 @@ class KokoroTtsEngine(
 
     fun missingItems(): List<String> = ModelPaths.resolveKokoroFiles(modelDir).missingItems()
 
+    fun onModelImported() {
+        release()
+        synchronized(lock) {
+            lastError = null
+            activeConfigLabel = ""
+            reportedNumSpeakers = 0
+            availability = checkAvailability()
+        }
+    }
+
     fun checkAvailability(): TtsAvailability {
         val sherpaPresent = try {
             Class.forName("com.k2fsa.sherpa.onnx.OfflineTts")
@@ -78,17 +133,13 @@ class KokoroTtsEngine(
         }
     }
 
-    /**
-     * Synthesizes & plays speech locally at the model's reported sample rate (24 kHz for Kokoro).
-     * Returns false (never silently fakes success) when unavailable or initialization fails.
-     */
     fun speak(
         text: String,
         speakerId: Int = defaultSpeakerIdProvider(),
         speed: Float = defaultSpeedProvider()
     ): Boolean {
-        if (text.isBlank()) return false
-        val safeSid = speakerId.coerceIn(0, 53)
+        val cleanedText = KokoroTextSanitizer.clean(text)
+        if (cleanedText.isBlank()) return false
         val safeSpeed = speed.coerceIn(0.8f, 1.3f)
         stopRequested = false
         synchronized(lock) {
@@ -105,37 +156,46 @@ class KokoroTtsEngine(
 
             return try {
                 val resolved = ModelPaths.resolveKokoroFiles(modelDir)
-                val tts = offlineTtsInstance ?: initializeViaReflection(resolved).also {
-                    offlineTtsInstance = it
-                } ?: run {
-                    availability = TtsAvailability.INIT_FAILED
-                    lastError = "OfflineTts initialization returned null."
-                    return false
-                }
+                val attempts = buildConfigAttempts(resolved)
 
-                val generate = tts.javaClass.getMethod(
-                    "generate",
-                    String::class.java,
-                    Int::class.javaPrimitiveType,
-                    Float::class.javaPrimitiveType
-                )
-                val generated = generate.invoke(tts, text, safeSid, safeSpeed) ?: return false
-                if (stopRequested) return false
-                val samples = generated.javaClass.getMethod("getSamples").invoke(generated) as? FloatArray
-                    ?: run {
-                        lastError = "Kokoro returned null audio samples."
-                        return false
+                // Fast path: reuse already-working cached instance first.
+                offlineTtsInstance?.let { cached ->
+                    val out = tryGenerate(cached, cleanedText, speakerId, safeSpeed)
+                    if (out != null && out.first.isNotEmpty()) {
+                        playPcm16(out.first, out.second)
+                        lastError = null
+                        return true
                     }
-                if (samples.isEmpty()) {
-                    lastError = "Kokoro generated 0 audio samples."
-                    return false
+                    // Cached config produced 0 samples; release and try alternate configs.
+                    releaseInstanceLocked()
                 }
-                val sampleRate = (generated.javaClass.getMethod("getSampleRate").invoke(generated) as? Int)
-                    ?: 24000
 
-                playPcm16(samples, sampleRate)
-                lastError = null
-                true
+                val errors = mutableListOf<String>()
+                for (attempt in attempts) {
+                    if (stopRequested) return false
+                    try {
+                        val candidate = initializeViaReflection(resolved, attempt) ?: continue
+                        val spkCount = queryNumSpeakers(candidate)
+                        val out = tryGenerate(candidate, cleanedText, speakerId, safeSpeed)
+                        if (out != null && out.first.isNotEmpty()) {
+                            offlineTtsInstance = candidate
+                            reportedNumSpeakers = spkCount
+                            activeConfigLabel = attempt.label
+                            playPcm16(out.first, out.second)
+                            lastError = null
+                            return true
+                        }
+                        errors.add("${attempt.label}: 0 samples (spk=$spkCount)")
+                        releaseRawInstance(candidate)
+                    } catch (t: Throwable) {
+                        val msg = t.cause?.message ?: t.message ?: t.javaClass.simpleName
+                        errors.add("${attempt.label}: $msg")
+                    }
+                }
+
+                val diag = buildDiagnosticSummary(resolved, errors)
+                lastError = diag
+                false
             } catch (t: Throwable) {
                 availability = TtsAvailability.INIT_FAILED
                 lastError = t.cause?.message ?: t.message ?: t.javaClass.simpleName
@@ -144,50 +204,96 @@ class KokoroTtsEngine(
         }
     }
 
+    private fun buildConfigAttempts(resolved: KokoroResolvedFiles): List<KokoroAttempt> {
+        val list = mutableListOf<KokoroAttempt>()
+        val hasEspeak = resolved.hasPhontab
+        val hasLex = resolved.lexiconFile != null
+        if (hasEspeak) {
+            list.add(KokoroAttempt("espeak", useDataDir = true, useLexicon = false, lang = ""))
+            list.add(KokoroAttempt("espeak+en-us", useDataDir = true, useLexicon = false, lang = "en-us"))
+        }
+        if (hasEspeak && hasLex) {
+            list.add(KokoroAttempt("espeak+lexicon", useDataDir = true, useLexicon = true, lang = "en-us"))
+        }
+        if (hasLex) {
+            list.add(KokoroAttempt("lexicon+en-us", useDataDir = false, useLexicon = true, lang = "en-us"))
+            list.add(KokoroAttempt("lexicon", useDataDir = false, useLexicon = true, lang = ""))
+        }
+        return list
+    }
+
+    private fun tryGenerate(
+        tts: Any,
+        text: String,
+        requestedSid: Int,
+        speed: Float
+    ): Pair<FloatArray, Int>? {
+        val spkCount = queryNumSpeakers(tts)
+        val safeSid = if (spkCount > 0) requestedSid.coerceIn(0, spkCount - 1) else requestedSid.coerceIn(0, 53)
+        val generate = tts.javaClass.getMethod(
+            "generate",
+            String::class.java,
+            Int::class.javaPrimitiveType,
+            Float::class.javaPrimitiveType
+        )
+        val generated = generate.invoke(tts, text, safeSid, speed) ?: return null
+        if (stopRequested) return null
+        val samples = generated.javaClass.getMethod("getSamples").invoke(generated) as? FloatArray
+            ?: return null
+        val sampleRate = (generated.javaClass.getMethod("getSampleRate").invoke(generated) as? Int)
+            ?: 24_000
+        return samples to sampleRate
+    }
+
+    private fun queryNumSpeakers(tts: Any): Int = try {
+        (tts.javaClass.getMethod("numSpeakers").invoke(tts) as? Int) ?: 0
+    } catch (_: Throwable) {
+        0
+    }
+
+    private fun buildDiagnosticSummary(resolved: KokoroResolvedFiles, errors: List<String>): String {
+        val model = resolved.modelFile?.name ?: "none"
+        val espeak = if (resolved.espeakDataDir != null) "yes" else "no"
+        val phontab = if (resolved.hasPhontab) "yes" else "no"
+        val lex = resolved.lexiconFile?.name ?: "no"
+        val tail = errors.lastOrNull()?.let { " • $it" }.orEmpty()
+        return "Kokoro 0 samples (model=$model, espeak=$espeak, phontab=$phontab, lex=$lex)$tail. Re-import full Kokoro .zip."
+    }
+
     /**
-     * Matches sherpa-onnx v2.0.4 Kotlin API:
-     * - OfflineTtsKokoroModelConfig(model, voices, tokens, dataDir, lexicon, lang, dictDir, lengthScale)
-     * - OfflineTts(assetManager: AssetManager? = null, config: OfflineTtsConfig)
+     * Matches sherpa-onnx v2.0.4 Kotlin API using setters.
      */
-    private fun initializeViaReflection(resolved: KokoroResolvedFiles): Any? {
+    private fun initializeViaReflection(resolved: KokoroResolvedFiles, attempt: KokoroAttempt): Any? {
         val kokoroCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTtsKokoroModelConfig")
         val kokoro = kokoroCls.getDeclaredConstructor().newInstance()
-        setField(kokoroCls, kokoro, "model", resolved.modelFile!!.absolutePath)
-        setField(kokoroCls, kokoro, "voices", resolved.voicesFile!!.absolutePath)
-        setField(kokoroCls, kokoro, "tokens", resolved.tokensFile!!.absolutePath)
-        if (resolved.espeakDataDir != null) {
-            setField(kokoroCls, kokoro, "dataDir", resolved.espeakDataDir.absolutePath)
+        kokoroCls.getMethod("setModel", String::class.java).invoke(kokoro, resolved.modelFile!!.absolutePath)
+        kokoroCls.getMethod("setVoices", String::class.java).invoke(kokoro, resolved.voicesFile!!.absolutePath)
+        kokoroCls.getMethod("setTokens", String::class.java).invoke(kokoro, resolved.tokensFile!!.absolutePath)
+        if (attempt.useDataDir && resolved.espeakDataDir != null) {
+            kokoroCls.getMethod("setDataDir", String::class.java).invoke(kokoro, resolved.espeakDataDir.absolutePath)
         }
-        if (resolved.lexiconFile != null) {
-            setField(kokoroCls, kokoro, "lexicon", resolved.lexiconFile.absolutePath)
+        if (attempt.useLexicon && resolved.lexiconFile != null) {
+            kokoroCls.getMethod("setLexicon", String::class.java).invoke(kokoro, resolved.lexiconFile.absolutePath)
+        }
+        if (attempt.lang.isNotEmpty()) {
+            kokoroCls.getMethod("setLang", String::class.java).invoke(kokoro, attempt.lang)
         }
 
         val modelCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTtsModelConfig")
         val modelCfg = modelCfgCls.getDeclaredConstructor().newInstance()
-        setField(modelCfgCls, modelCfg, "kokoro", kokoro)
-        setField(modelCfgCls, modelCfg, "numThreads", 2)
-        setField(modelCfgCls, modelCfg, "provider", "cpu")
+        modelCfgCls.getMethod("setKokoro", kokoroCls).invoke(modelCfg, kokoro)
+        modelCfgCls.getMethod("setNumThreads", Int::class.javaPrimitiveType).invoke(modelCfg, 2)
+        modelCfgCls.getMethod("setProvider", String::class.java).invoke(modelCfg, "cpu")
 
         val ttsCfgCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTtsConfig")
         val ttsCfg = ttsCfgCls.getDeclaredConstructor().newInstance()
-        setField(ttsCfgCls, ttsCfg, "model", modelCfg)
+        ttsCfgCls.getMethod("setModel", modelCfgCls).invoke(ttsCfg, modelCfg)
 
         val ttsCls = Class.forName("com.k2fsa.sherpa.onnx.OfflineTts")
         val ctor = ttsCls.getConstructor(AssetManager::class.java, ttsCfgCls)
         return ctor.newInstance(null, ttsCfg)
     }
 
-    private fun setField(cls: Class<*>, target: Any, name: String, value: Any) {
-        cls.getDeclaredField(name).apply {
-            isAccessible = true
-            set(target, value)
-        }
-    }
-
-    /**
-     * Converts normalized float samples [-1, 1] to PCM-16 mono, which is supported on
-     * virtually every Android AudioTrack HAL (avoiding MODE_STATIC float buffer failures).
-     */
     private fun playPcm16(samples: FloatArray, sampleRate: Int) {
         val safeRate = if (sampleRate > 0) sampleRate else 24_000
         val pcm16 = ShortArray(samples.size) { i ->
@@ -199,7 +305,7 @@ class KokoroTtsEngine(
             safeRate,
             AudioFormat.CHANNEL_OUT_MONO,
             AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(safeRate / 10 * 2) // >= 100 ms fallback
+        ).coerceAtLeast(safeRate / 10 * 2)
         val byteSize = maxOf(dataBytes, minBuf)
 
         val track = AudioTrack.Builder()
@@ -258,10 +364,6 @@ class KokoroTtsEngine(
         }
     }
 
-    /**
-     * Immediately interrupts active Kokoro speech playback (used for bubble-tap barge-in).
-     * Never blocks on [lock] so interruption completes in milliseconds.
-     */
     fun stop() {
         stopRequested = true
         val track: AudioTrack?
@@ -277,25 +379,32 @@ class KokoroTtsEngine(
                 track.flush()
                 track.stop()
             } catch (_: Throwable) {
-                // Track may already be stopped/released.
+                // Already stopped/released.
             }
         }
+    }
+
+    private fun releaseRawInstance(instance: Any) {
+        try {
+            val method = instance.javaClass.methods.firstOrNull {
+                it.name == "release" || it.name == "free"
+            }
+            method?.invoke(instance)
+        } catch (_: Throwable) {
+            // Safe cleanup.
+        }
+    }
+
+    private fun releaseInstanceLocked() {
+        val instance = offlineTtsInstance ?: return
+        offlineTtsInstance = null
+        releaseRawInstance(instance)
     }
 
     fun release() {
         stop()
         synchronized(lock) {
-            try {
-                val instance = offlineTtsInstance ?: return
-                val method = instance.javaClass.methods.firstOrNull {
-                    it.name == "release" || it.name == "free"
-                }
-                method?.invoke(instance)
-            } catch (_: Throwable) {
-                // Safe cleanup.
-            } finally {
-                offlineTtsInstance = null
-            }
+            releaseInstanceLocked()
         }
     }
 }

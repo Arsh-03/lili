@@ -16,10 +16,11 @@ data class FolderImportResult(
 /**
  * Zero-permission recursive folder importer using Android SAF (`ACTION_OPEN_DOCUMENT_TREE`).
  * Lets the user pick one folder once (e.g. `Downloads/LiliModels/`) and bulk-imports all
- * `.cact`, `.litertlm`, `.onnx`, `.bin`, `.txt`, and `.zip` model files in one tap.
+ * `.cact`, `.litertlm`, `.onnx`, `.bin`, `.txt`, `.zip`, AND preserves `espeak-ng-data/`
+ * subdirectories required by Kokoro TTS.
  */
 object FolderModelImporter {
-    private const val MAX_DEPTH = 3
+    private const val MAX_DEPTH = 6
 
     fun importTree(
         resolver: ContentResolver,
@@ -37,7 +38,7 @@ object FolderModelImporter {
         var skipped = 0
         var failed = 0
 
-        fun walk(parentDocId: String, depth: Int) {
+        fun walk(parentDocId: String, relativeDir: String, depth: Int) {
             if (depth > MAX_DEPTH) return
             val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId)
             val projection = arrayOf(
@@ -57,13 +58,38 @@ object FolderModelImporter {
                     val docId = c.getString(0) ?: continue
                     val name = c.getString(1) ?: continue
                     val mime = c.getString(2).orEmpty()
+                    val cleanName = File(name).name
+                    val relPath = if (relativeDir.isEmpty()) cleanName else "$relativeDir/$cleanName"
 
                     if (mime == DocumentsContract.Document.MIME_TYPE_DIR) {
-                        walk(docId, depth + 1)
+                        walk(docId, relPath, depth + 1)
                         continue
                     }
 
-                    val lower = name.lowercase(Locale.US)
+                    // Preserve espeak-ng-data/ directory structure verbatim for Kokoro TTS.
+                    val espeakSubpath = extractEspeakSubpath(relPath)
+                    if (espeakSubpath != null) {
+                        onProgress?.invoke("Importing $espeakSubpath...")
+                        val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
+                        try {
+                            val stream = resolver.openInputStream(docUri)
+                            if (stream == null) {
+                                failed++
+                                continue
+                            }
+                            val dest = File(ModelPaths.kokoroDir(filesDir), espeakSubpath)
+                            dest.parentFile?.mkdirs()
+                            stream.use { input ->
+                                dest.outputStream().use { out -> input.copyTo(out) }
+                            }
+                            imported++
+                        } catch (_: Throwable) {
+                            failed++
+                        }
+                        continue
+                    }
+
+                    val lower = cleanName.lowercase(Locale.US)
                     val isCandidate = lower.endsWith(".cact") ||
                         lower.endsWith(".litertlm") ||
                         lower.endsWith(".onnx") ||
@@ -77,7 +103,7 @@ object FolderModelImporter {
                         continue
                     }
 
-                    onProgress?.invoke("Importing $name...")
+                    onProgress?.invoke("Importing $cleanName...")
                     val docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId)
                     try {
                         val stream = resolver.openInputStream(docUri)
@@ -86,7 +112,7 @@ object FolderModelImporter {
                             continue
                         }
                         val res = stream.use { input ->
-                            ModelImporter.importFromStream(filesDir, name, input)
+                            ModelImporter.importFromStream(filesDir, cleanName, input)
                         }
                         if (res.ok) imported += res.importedFiles.coerceAtLeast(1) else skipped++
                     } catch (_: Throwable) {
@@ -96,12 +122,20 @@ object FolderModelImporter {
             }
         }
 
-        walk(rootDocId, 0)
+        walk(rootDocId, "", 0)
         return FolderImportResult(
             imported = imported,
             skipped = skipped,
             failed = failed,
             summary = "Folder import done: $imported imported, $skipped skipped, $failed failed."
         )
+    }
+
+    internal fun extractEspeakSubpath(relPath: String): String? {
+        val norm = relPath.replace('\\', '/').trim('/')
+        val segments = norm.split('/').filter { it.isNotEmpty() && it != ".." && it != "." }
+        val idx = segments.indexOfFirst { it.equals("espeak-ng-data", ignoreCase = true) }
+        if (idx < 0 || idx >= segments.lastIndex) return null
+        return (listOf("espeak-ng-data") + segments.drop(idx + 1)).joinToString("/")
     }
 }

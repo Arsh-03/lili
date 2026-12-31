@@ -9,19 +9,22 @@ data class KokoroResolvedFiles(
     val espeakDataDir: File?,
     val lexiconFile: File?
 ) {
+    val hasPhontab: Boolean
+        get() = espeakDataDir != null && File(espeakDataDir, "phontab").let { it.isFile && it.length() > 0L }
+
     val isReady: Boolean
         get() = modelFile != null &&
             voicesFile != null &&
             tokensFile != null &&
-            (espeakDataDir != null || lexiconFile != null)
+            (hasPhontab || lexiconFile != null)
 
     fun missingItems(): List<String> {
         val missing = mutableListOf<String>()
         if (modelFile == null) missing.add("model.int8.onnx (or model.onnx)")
         if (voicesFile == null) missing.add("voices.bin")
         if (tokensFile == null) missing.add("tokens.txt")
-        if (espeakDataDir == null && lexiconFile == null) {
-            missing.add("espeak-ng-data/ (or lexicon.txt)")
+        if (!hasPhontab && lexiconFile == null) {
+            missing.add("espeak-ng-data/ (with phontab) or lexicon.txt")
         }
         return missing
     }

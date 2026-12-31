@@ -191,4 +191,14 @@ class FastCommandMatcherTest {
             assertEquals("""{"action":"lock_screen"}""", call?.argsJson)
         }
     }
+
+    @Test
+    fun matchesSplitAppLaunchNameButStillRejectsMultiStepAnd() {
+        val split = FastCommandMatcher.match("Open and tick gravity.")
+        assertEquals(ToolRegistry.LAUNCH_APP, split?.name)
+        assertEquals("""{"package_name":"and tick gravity"}""", split?.argsJson)
+
+        val multiStep = FastCommandMatcher.match("open youtube and message rahul hi")
+        assertNull("Multi-step 'and message' must still be rejected", multiStep)
+    }
 }

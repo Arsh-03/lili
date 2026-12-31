@@ -151,16 +151,19 @@ object FastCommandMatcher {
             }
         }
 
-        // Generic single-app launch reflex ("open whatsapp", "launch youtube", "open play store")
+        // Generic single-app launch reflex ("open whatsapp", "open play store", "open and tick gravity")
         val launchMatch = LAUNCH_APP_REGEX.matchEntire(cmd)
         if (launchMatch != null) {
             val rawTarget = launchMatch.groupValues[1].trim()
+                .trim('"', '\'', '.', ',', '!', '?')
                 .removePrefix("my ")
                 .removeSuffix(" app")
                 .trim()
             val words = rawTarget.split(" ").filter { it.isNotEmpty() }
+            val hasMultiStepVerbAfterAnd = MULTI_STEP_AND_VERB_REGEX.containsMatchIn(rawTarget)
             val hasCompoundOrUiStop = words.isEmpty() ||
-                words.size > 3 ||
+                words.size > 4 ||
+                hasMultiStepVerbAfterAnd ||
                 words.any { it in LAUNCH_STOP_WORDS } ||
                 rawTarget in LAUNCH_EXCLUDED_TARGETS
             if (!hasCompoundOrUiStop && APP_NAME_REGEX.matches(rawTarget)) {
@@ -278,7 +281,10 @@ object FastCommandMatcher {
     private val GO_TO_LABEL_REGEX = Regex("^(?:go\\s+to|take\\s+me\\s+to|switch\\s+to|click\\s+on|tap)\\s+(.+)$")
     private val LAUNCH_APP_REGEX = Regex("^(?:open|launch|start)\\s+(.+)$")
     private val APP_NAME_REGEX = Regex("^[a-z0-9][a-z0-9 +&.]{0,30}$")
-    private val LAUNCH_STOP_WORDS = setOf("and", "then", "with", "for", "in", "to", "on", "from", "of")
+    private val MULTI_STEP_AND_VERB_REGEX = Regex(
+        "\\band\\s+(?:then|open|launch|start|close|exit|quit|go|take|switch|tap|click|press|message|text|whatsapp|dm|send|scroll|swipe|prev|previous|turn|enable|disable|search|find|type|draft|capture|snap|inspect|look|back|home|lock)\\b"
+    )
+    private val LAUNCH_STOP_WORDS = setOf("then", "with", "for", "in", "to", "on", "from", "of")
     private val LAUNCH_EXCLUDED_TARGETS = setOf(
         "it", "this", "that", "up", "down", "menu", "link", "tab", "page",
         "window", "drawer", "notifications", "keyboard"

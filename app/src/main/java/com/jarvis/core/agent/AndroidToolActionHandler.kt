@@ -26,18 +26,23 @@ class AndroidToolActionHandler(
             ?: resolveFallbackIntent(packageName)
         var resolvedLabel = packageName
         var targetPkgHint = packageName
+        var matchSuffix = ""
         val intent = if (directIntent != null) {
             directIntent
         } else {
             val installed = queryLaunchableApps()
-            val match = AppLaunchMatcher.findBestMatch(packageName, installed)
+            val appMatch = AppLaunchMatcher.findBestMatchWithReason(packageName, installed)
                 ?: return ToolExecutionResult(
                     false,
                     ToolRegistry.LAUNCH_APP,
                     "No launchable app found for '$packageName'."
                 )
+            val match = appMatch.app
             resolvedLabel = match.label
             targetPkgHint = match.packageName
+            if (appMatch.score < 98) {
+                matchSuffix = " (matched '$packageName' via ${appMatch.reason}, ${appMatch.score}%)"
+            }
             pm.getLaunchIntentForPackage(match.packageName)
                 ?: return ToolExecutionResult(
                     false,
@@ -54,7 +59,7 @@ class AndroidToolActionHandler(
                 svc.waitForForegroundPackage(targetPkgHint, timeoutMs = 2_500L)
                 sleepQuietly(350L)
             }
-            ToolExecutionResult(true, ToolRegistry.LAUNCH_APP, "Opened $resolvedLabel.")
+            ToolExecutionResult(true, ToolRegistry.LAUNCH_APP, "Opened $resolvedLabel$matchSuffix.")
         } catch (t: Throwable) {
             ToolExecutionResult(
                 false,

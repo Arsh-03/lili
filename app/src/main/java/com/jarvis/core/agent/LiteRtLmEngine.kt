@@ -7,6 +7,7 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.ThinkingConfig
 import com.jarvis.core.storage.ModelPaths
 import kotlinx.coroutines.asCoroutineDispatcher
@@ -14,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.Executors
@@ -30,19 +32,20 @@ data class DeepBrainState(
 )
 
 /**
- * Offline Deep Brain engine powered by Google AI Edge LiteRT-LM 0.21.0 (Gemma 4 E2B `.litertlm`).
+ * Offline Deep Brain engine powered by Google AI Edge LiteRT-LM 0.19.1 (Gemma 4 E2B `.litertlm`).
  *
- * Enforces LiteRT-LM runtime mandates:
- * - Single dedicated executor thread owns Engine and Conversation (init, send, close).
- * - Safe single-close lifecycle (only stores Engine after initialize() succeeds).
- * - Memory-gated lazy loading + manual/idle unload for 8 GB phones.
- * - Zero network permissions (loads imported local `.litertlm` files from app-private storage).
+ * Key fixes:
+ * - Never lets `ensureLoadedOnOwnerThread()` wipe `isBusy = true / status = "THINKING"`.
+ * - Streams tokens live via `sendMessageAsync()` with a visible placeholder & 90s timeout.
+ * - Falls back to inspecting `Message.channels` if `Content.Text` is empty.
+ * - Exposes `cancelGeneration()` so slow CPU prompts can always be interrupted cleanly.
+ * - Always appends errors directly to the chat thread so failures are never silent.
  */
 class LiteRtLmEngine(
     private val litertDir: File,
     private val cacheDir: File,
     private val hasMemoryHeadroom: () -> Boolean,
-    private val maxNumTokens: Int = 2048,
+    private val maxNumTokens: Int = 1024,
     private val personaPromptProvider: () -> String = { LiteRtPromptHelper.CHAT_SYSTEM_PROMPT },
     private val memoryContextProvider: (String) -> String = { "" }
 ) : FallbackRuntime {
@@ -52,7 +55,10 @@ class LiteRtLmEngine(
     private val dispatcher = singleThread.asCoroutineDispatcher()
 
     private var engine: Engine? = null
+    @Volatile
     private var chatConversation: Conversation? = null
+    @Volatile
+    private var activeOneShotConversation: Conversation? = null
     private var activeChatSystemPrompt: String = ""
     private var loadedPath: String = ""
 
@@ -61,35 +67,59 @@ class LiteRtLmEngine(
 
     fun refreshModelInfo(): DeepBrainState {
         val disk = readDiskState()
+        val prev = _state.value
+        val activeStatus = when {
+            prev.isBusy -> prev.status
+            prev.status == "ERROR" && prev.lastError != null -> "ERROR"
+            engine != null -> "LOADED"
+            disk.isModelPresent -> "READY_UNLOADED"
+            else -> "NOT_IMPORTED"
+        }
         _state.value = disk.copy(
             isLoaded = engine != null,
-            isBusy = _state.value.isBusy,
-            status = when {
-                engine != null -> "LOADED"
-                disk.isModelPresent -> "READY_UNLOADED"
-                else -> "NOT_IMPORTED"
-            },
-            lastError = _state.value.lastError,
-            messages = _state.value.messages
+            isBusy = prev.isBusy,
+            status = activeStatus,
+            lastError = prev.lastError,
+            messages = prev.messages
         )
         return _state.value
     }
 
     fun hasModel(): Boolean = ModelPaths.resolveLiteRtModelFile(litertDir) != null
 
+    fun cancelGeneration() {
+        try {
+            activeOneShotConversation?.cancelProcess()
+        } catch (_: Throwable) {
+            // Ignore.
+        }
+        try {
+            chatConversation?.cancelProcess()
+        } catch (_: Throwable) {
+            // Ignore.
+        }
+    }
+
     /**
-     * Multi-turn offline chat / deep analysis mode.
-     * Preserves conversation context inside one LiteRT-LM Conversation until unloaded, cleared,
-     * or when the active persona system prompt changes.
+     * Multi-turn offline chat / deep analysis mode with live token streaming.
      */
     suspend fun chat(userMessage: String): String = withContext(dispatcher) {
         val prompt = userMessage.trim()
         if (prompt.isEmpty()) return@withContext ""
         appendMessage("You", prompt)
-        _state.value = _state.value.copy(isBusy = true, status = "THINKING", lastError = null)
+        val placeholderIdx = appendMessage("Lili", "Loading Gemma 4 E2B...")
+        _state.value = _state.value.copy(isBusy = true, status = "LOADING", lastError = null)
         try {
-            val loadedEngine = ensureLoadedOnOwnerThread()
-                ?: return@withContext (_state.value.lastError ?: "Deep Brain model not ready.")
+            val loadedEngine = ensureLoadedOnOwnerThread() ?: run {
+                val err = _state.value.lastError ?: "Deep Brain model not ready."
+                replaceMessageAt(placeholderIdx, "Lili", "Error: $err")
+                return@withContext "Deep Brain error: $err"
+            }
+
+            // Re-assert THINKING after ensureLoadedOnOwnerThread() so UI never looks idle!
+            _state.value = _state.value.copy(isBusy = true, isLoaded = true, status = "THINKING", lastError = null)
+            replaceMessageAt(placeholderIdx, "Lili", "Thinking...")
+
             val desiredSystem = personaPromptProvider().trim().ifEmpty { LiteRtPromptHelper.CHAT_SYSTEM_PROMPT }
             if (chatConversation != null && activeChatSystemPrompt != desiredSystem) {
                 closeChatConversationOnly()
@@ -110,14 +140,75 @@ class LiteRtLmEngine(
             } else {
                 prompt
             }
-            val replyMsg = conv.sendMessage(messageWithContext)
-            val replyText = extractText(replyMsg).ifEmpty { "(empty reply)" }
-            appendMessage("Lili", replyText)
-            _state.value = _state.value.copy(isBusy = false, isLoaded = true, status = "LOADED")
-            replyText
+
+            val streamBuilder = StringBuilder()
+            val rawChannelFallback = StringBuilder()
+            val completed = withTimeoutOrNull(CHAT_TIMEOUT_MS) {
+                conv.sendMessageAsync(messageWithContext).collect { chunk ->
+                    val delta = extractText(chunk)
+                    if (delta.isNotEmpty()) {
+                        streamBuilder.append(delta)
+                        replaceMessageAt(placeholderIdx, "Lili", streamBuilder.toString())
+                    } else {
+                        val ch = extractChannelText(chunk)
+                        if (ch.isNotEmpty()) rawChannelFallback.append(ch)
+                    }
+                }
+                true
+            }
+
+            if (completed == null) {
+                try { conv.cancelProcess() } catch (_: Throwable) {}
+                val partial = streamBuilder.toString().trim()
+                val msg = if (partial.isNotEmpty()) {
+                    "$partial\n(timed out after ${CHAT_TIMEOUT_MS / 1000}s)"
+                } else {
+                    "Timed out waiting for Gemma 4 E2B (${CHAT_TIMEOUT_MS / 1000}s). Try Unload + shorter prompt."
+                }
+                replaceMessageAt(placeholderIdx, "Lili", msg)
+                _state.value = _state.value.copy(isBusy = false, isLoaded = true, status = "ERROR", lastError = msg)
+                return@withContext "Deep Brain error: $msg"
+            }
+
+            val finalReply = streamBuilder.toString().trim()
+                .ifEmpty { rawChannelFallback.toString().trim() }
+                .ifEmpty {
+                    // One-shot fallback without thinkingConfig if streaming yielded zero text chunks.
+                    try {
+                        val fallbackConv = loadedEngine.createConversation(
+                            ConversationConfig(systemInstruction = Contents.of(desiredSystem))
+                        )
+                        try {
+                            val msg = fallbackConv.sendMessage(prompt)
+                            extractText(msg).ifEmpty { extractChannelText(msg) }
+                        } finally {
+                            try { fallbackConv.close() } catch (_: Throwable) {}
+                        }
+                    } catch (t: Throwable) {
+                        ""
+                    }
+                }
+
+            val displayText = finalReply.ifEmpty {
+                "Gemma 4 returned an empty reply. Try tapping Clear or Unload and asking again."
+            }
+            replaceMessageAt(placeholderIdx, "Lili", displayText)
+            _state.value = _state.value.copy(
+                isBusy = false,
+                isLoaded = true,
+                status = if (finalReply.isNotEmpty()) "LOADED" else "ERROR",
+                lastError = if (finalReply.isNotEmpty()) null else displayText
+            )
+            if (finalReply.isNotEmpty()) finalReply else "Deep Brain error: $displayText"
         } catch (t: Throwable) {
-            val err = t.message ?: t.javaClass.simpleName
-            _state.value = _state.value.copy(isBusy = false, status = "ERROR", lastError = err)
+            val err = t.cause?.message ?: t.message ?: t.javaClass.simpleName
+            replaceMessageAt(placeholderIdx, "Lili", "Deep Brain error: $err")
+            _state.value = _state.value.copy(
+                isBusy = false,
+                isLoaded = engine != null,
+                status = "ERROR",
+                lastError = err
+            )
             "Deep Brain error: $err"
         }
     }
@@ -130,13 +221,14 @@ class LiteRtLmEngine(
         rawTranscript: String,
         activeApp: String = ""
     ): LiteRtPromptHelper.CleanInterpretation = withContext(dispatcher) {
-        _state.value = _state.value.copy(isBusy = true, status = "CLEANING", lastError = null)
+        _state.value = _state.value.copy(isBusy = true, status = "LOADING", lastError = null)
         try {
             val loadedEngine = ensureLoadedOnOwnerThread()
                 ?: return@withContext LiteRtPromptHelper.CleanInterpretation(
                     rawTranscript.trim(),
                     _state.value.lastError ?: "No .litertlm model imported yet."
                 )
+            _state.value = _state.value.copy(isBusy = true, isLoaded = true, status = "CLEANING", lastError = null)
             val systemPrompt = LiteRtPromptHelper.buildCleanSystemPrompt(personaPromptProvider())
             val cleanConv = loadedEngine.createConversation(
                 ConversationConfig(
@@ -144,13 +236,15 @@ class LiteRtLmEngine(
                     thinkingConfig = ThinkingConfig(enableThinking = false)
                 )
             )
+            activeOneShotConversation = cleanConv
             val vaultCtx = memoryContextProvider(rawTranscript).trim()
             val rawPrompt = LiteRtPromptHelper.buildCleanPrompt(rawTranscript, activeApp)
             val cleanPrompt = if (vaultCtx.isNotEmpty()) "$vaultCtx\n$rawPrompt" else rawPrompt
             val rawReply = try {
                 val msg = cleanConv.sendMessage(cleanPrompt)
-                extractText(msg)
+                extractText(msg).ifEmpty { extractChannelText(msg) }
             } finally {
+                activeOneShotConversation = null
                 try {
                     cleanConv.close()
                 } catch (_: Throwable) {
@@ -161,8 +255,8 @@ class LiteRtLmEngine(
             _state.value = _state.value.copy(isBusy = false, isLoaded = true, status = "LOADED")
             parsed
         } catch (t: Throwable) {
-            val err = t.message ?: t.javaClass.simpleName
-            _state.value = _state.value.copy(isBusy = false, status = "ERROR", lastError = err)
+            val err = t.cause?.message ?: t.message ?: t.javaClass.simpleName
+            _state.value = _state.value.copy(isBusy = false, isLoaded = engine != null, status = "ERROR", lastError = err)
             LiteRtPromptHelper.CleanInterpretation(rawTranscript.trim(), "Deep Brain error: $err")
         }
     }
@@ -182,7 +276,8 @@ class LiteRtLmEngine(
                 )
             )
             try {
-                extractText(conv.sendMessage("From $sender: \"$incomingText\""))
+                val msg = conv.sendMessage("From $sender: \"$incomingText\"")
+                extractText(msg).ifEmpty { extractChannelText(msg) }
                     .trim('"', '\'', ' ')
                     .takeIf { it.isNotEmpty() }
             } finally {
@@ -200,7 +295,7 @@ class LiteRtLmEngine(
     fun clearChatHistory() {
         singleThread.execute {
             closeChatConversationOnly()
-            _state.value = _state.value.copy(messages = emptyList())
+            _state.value = _state.value.copy(messages = emptyList(), lastError = null, status = if (engine != null) "LOADED" else if (hasModel()) "READY_UNLOADED" else "NOT_IMPORTED")
         }
     }
 
@@ -242,7 +337,8 @@ class LiteRtLmEngine(
                     )
                 )
                 val text = try {
-                    extractText(conv.sendMessage(prompt))
+                    val msg = conv.sendMessage(prompt)
+                    extractText(msg).ifEmpty { extractChannelText(msg) }
                 } finally {
                     try {
                         conv.close()
@@ -251,10 +347,10 @@ class LiteRtLmEngine(
                     }
                 }
                 appendMessage("You", prompt.substringAfter("User:").trim().ifEmpty { prompt })
-                appendMessage("Lili", text)
-                MiniJson.stringify(mapOf("ok" to true, "text" to text))
+                appendMessage("Lili", text.ifEmpty { "(empty reply)" })
+                MiniJson.stringify(mapOf("ok" to text.isNotEmpty(), "text" to text))
             } catch (t: Throwable) {
-                val err = t.message ?: t.javaClass.simpleName
+                val err = t.cause?.message ?: t.message ?: t.javaClass.simpleName
                 _state.value = _state.value.copy(lastError = err, status = "ERROR")
                 MiniJson.stringify(mapOf("ok" to false, "error_code" to "LITERT_FAILED", "message" to err))
             }
@@ -285,20 +381,25 @@ class LiteRtLmEngine(
             closeAllOnOwnerThread()
             _state.value = readDiskState().copy(
                 isLoaded = false,
+                isBusy = false,
                 status = "NOT_IMPORTED",
-                lastError = "No .litertlm model imported yet. Download gemma-4-E2B-it.litertlm and import it."
+                lastError = "No .litertlm model imported yet. Download gemma-4-E2B-it.litertlm and import it.",
+                messages = _state.value.messages
             )
             return null
         }
 
         if (engine != null && loadedPath == modelFile.absolutePath) return engine
 
+        val savedMessages = _state.value.messages
         closeAllOnOwnerThread()
         if (!hasMemoryHeadroom()) {
             _state.value = readDiskState().copy(
                 isLoaded = false,
+                isBusy = false,
                 status = "BLOCKED_LOW_MEMORY",
-                lastError = "Low free RAM — close heavy apps before loading Gemma 4 E2B."
+                lastError = "Low free RAM — close heavy apps before loading Gemma 4 E2B.",
+                messages = savedMessages
             )
             return null
         }
@@ -318,20 +419,22 @@ class LiteRtLmEngine(
             loadedPath = modelFile.absolutePath
             _state.value = readDiskState().copy(
                 isLoaded = true,
-                status = "LOADED",
+                isBusy = _state.value.isBusy,
+                status = if (_state.value.isBusy) _state.value.status else "LOADED",
                 lastError = null,
-                messages = _state.value.messages
+                messages = savedMessages
             )
             created
         } catch (t: Throwable) {
-            val err = t.message ?: t.javaClass.simpleName
+            val err = t.cause?.message ?: t.message ?: t.javaClass.simpleName
             engine = null
             loadedPath = ""
             _state.value = readDiskState().copy(
                 isLoaded = false,
+                isBusy = false,
                 status = "LOAD_FAILED",
                 lastError = err,
-                messages = _state.value.messages
+                messages = savedMessages
             )
             null
         }
@@ -343,6 +446,11 @@ class LiteRtLmEngine(
         activeChatSystemPrompt = ""
         if (conv != null) {
             try {
+                conv.cancelProcess()
+            } catch (_: Throwable) {
+                // Ignore.
+            }
+            try {
                 conv.close()
             } catch (_: Throwable) {
                 // Ignore.
@@ -351,6 +459,7 @@ class LiteRtLmEngine(
     }
 
     private fun closeAllOnOwnerThread() {
+        cancelGeneration()
         closeChatConversationOnly()
         val eng = engine
         engine = null
@@ -372,16 +481,40 @@ class LiteRtLmEngine(
         )
     }
 
-    private fun extractText(msg: com.google.ai.edge.litertlm.Message): String {
+    private fun extractText(msg: Message): String {
         return msg.contents.contents
             .filterIsInstance<Content.Text>()
             .joinToString("") { it.text }
             .trim()
     }
 
-    private fun appendMessage(role: String, text: String) {
-        val updated = (_state.value.messages + (role to text)).takeLast(20)
-        _state.value = _state.value.copy(messages = updated)
+    private fun extractChannelText(msg: Message): String {
+        return try {
+            msg.channels.entries
+                .filterNot { it.key.contains("thought", ignoreCase = true) }
+                .map { it.value.trim() }
+                .filter { it.isNotEmpty() }
+                .joinToString("\n")
+                .trim()
+        } catch (_: Throwable) {
+            ""
+        }
+    }
+
+    private fun appendMessage(role: String, text: String): Int {
+        val list = (_state.value.messages + (role to text)).takeLast(20)
+        _state.value = _state.value.copy(messages = list)
+        return list.lastIndex
+    }
+
+    private fun replaceMessageAt(index: Int, role: String, text: String) {
+        val current = _state.value.messages.toMutableList()
+        if (index in current.indices) {
+            current[index] = role to text
+        } else {
+            current.add(role to text)
+        }
+        _state.value = _state.value.copy(messages = current.takeLast(20))
     }
 
     private fun readDiskState(): DeepBrainState {
@@ -396,4 +529,8 @@ class LiteRtLmEngine(
     }
 
     fun formatSize(mb: Double): String = String.format(Locale.US, "%.1f MB", mb)
+
+    companion object {
+        private const val CHAT_TIMEOUT_MS = 90_000L
+    }
 }
