@@ -42,6 +42,8 @@ class ModelStorageTest {
         File(kokoroDir, "lexicon-us-en.txt").delete()
         val espeak = File(kokoroDir, "espeak-ng-data").apply { mkdirs() }
         File(espeak, "en_dict").writeBytes(byteArrayOf(9))
+        assertFalse(ModelPaths.resolveKokoroFiles(kokoroDir).isReady)
+        File(espeak, "phontab").writeBytes(byteArrayOf(1, 2))
         assertTrue(ModelPaths.resolveKokoroFiles(kokoroDir).isReady)
     }
 

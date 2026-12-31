@@ -144,7 +144,20 @@ object AppLaunchMatcher {
     }
 
     private fun phoneticCompact(norm: String): String {
-        return ContactNameMatcher.phoneticKey(norm).replace(" ", "")
+        val base = ContactNameMatcher.phoneticKey(norm)
+            .replace(" ", "")
+            .replace('e', 'i')
+            .replace('d', 't')
+            .replace('g', 'k')
+            .replace('v', 'f')
+            .replace('b', 'p')
+        val sb = StringBuilder(base.length)
+        for (ch in base) {
+            if (sb.isEmpty() || sb[sb.length - 1] != ch) {
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
     }
 
     private fun normalize(value: String): String =

@@ -25,6 +25,7 @@ enum class TtsAvailability {
 object KokoroTextSanitizer {
     private val NON_SPEECH_CHARS = Regex("[^\\p{L}\\p{N}\\s.,!?;:'\\-]")
     private val MULTI_SPACE = Regex("\\s+")
+    private val SPACE_BEFORE_PUNCT = Regex("\\s+([.,!?;:])")
 
     fun clean(raw: String): String {
         return raw
@@ -39,6 +40,7 @@ object KokoroTextSanitizer {
             .replace('_', ' ')
             .replace(NON_SPEECH_CHARS, " ")
             .replace(MULTI_SPACE, " ")
+            .replace(SPACE_BEFORE_PUNCT, "$1")
             .trim()
     }
 }
